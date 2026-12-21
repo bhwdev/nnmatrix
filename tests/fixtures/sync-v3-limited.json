@@ -1,0 +1,17 @@
+{
+  "next_batch": "s3_limited",
+  "rooms": {
+    "join": {
+      "!room:example.org": {
+        "timeline": {
+          "limited": true,
+          "prev_batch": "t_gap_start",
+          "events": [
+            {"type": "m.room.message", "sender": "@bob:example.org",
+             "event_id": "$msg9", "origin_server_ts": 9000,
+             "content": {"msgtype": "m.text", "body": "after a gap"}}
+          ]}
+      }
+    }
+  }
+}

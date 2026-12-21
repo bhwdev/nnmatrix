@@ -1,0 +1,397 @@
+//! `nnmatrix-e2ee setup`: go from an installed binary to a working config.
+//! Finds the homeserver, writes the config, and prints how to run the proxy
+//! and connect nnmatrix through it. (nnmatrix-e2ee.el runs it for you, from
+//! `M-x nnmatrix-e2ee-install`, and then runs the proxy itself.)
+
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use reqwest::Url;
+
+use crate::config::{self, DEFAULT_LISTEN};
+
+#[derive(clap::Args)]
+pub struct SetupArgs {
+    /// Your Matrix user ID, e.g. @you:example.org. The homeserver is
+    /// discovered from it (asked for if omitted).
+    #[arg(long)]
+    user_id: Option<String>,
+    /// Homeserver base URL, skipping discovery.
+    #[arg(long)]
+    homeserver: Option<String>,
+    /// Address the proxy should listen on.
+    #[arg(long, default_value_t = DEFAULT_LISTEN)]
+    listen: SocketAddr,
+    /// Where to write the config (default: ~/.config/nnmatrix-e2ee/config.toml).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Replace an existing config file.
+    #[arg(long)]
+    force: bool,
+}
+
+pub async fn run(args: SetupArgs) -> anyhow::Result<()> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        // Where the homeserver is must not be learnt in the clear.
+        .redirect(crate::upstream::https_only_redirects())
+        .build()?;
+
+    let user_id = match (&args.user_id, &args.homeserver) {
+        (Some(user_id), _) => Some(user_id.clone()),
+        // With an explicit homeserver the ID is only needed for the snippet.
+        (None, Some(_)) => None,
+        (None, None) => Some(prompt("Matrix user ID (e.g. @you:example.org): ")?),
+    };
+    let server_name = user_id.as_deref().map(server_name).transpose()?;
+
+    let config_path = args
+        .config
+        .clone()
+        .or_else(config::default_config_path)
+        .context("could not determine the config directory; pass --config")?;
+
+    let listen = if config_path.exists() && !args.force {
+        // Somebody's settings: leave them alone and work with them.
+        let existing = config::AdminEndpoint::listen(&config_path)?;
+        println!(
+            "Keeping the existing config at {} (use --force to replace it).",
+            config_path.display()
+        );
+        existing
+    } else {
+        let homeserver = match (&args.homeserver, server_name) {
+            (Some(homeserver), _) => config::parse_homeserver(homeserver)?,
+            (None, Some(server_name)) => {
+                let origin: Url = format!("https://{server_name}")
+                    .parse()
+                    .with_context(|| format!("{server_name} is not a valid server name"))?;
+                println!("Looking up the homeserver for {server_name}…");
+                discover(&http, &origin).await?
+            }
+            (None, None) => unreachable!("a user ID is asked for when no homeserver is given"),
+        };
+        check_homeserver(&http, &homeserver).await?;
+        println!("Homeserver: {homeserver}");
+        write_config(&config_path, &render_config(args.listen, &homeserver))?;
+        println!("Wrote {}", config_path.display());
+        args.listen
+    };
+
+    println!(
+        "\nnnmatrix, in Emacs, takes it from here: it gets the proxy with \
+         `M-x nnmatrix-e2ee-install`, and runs it."
+    );
+    println!(
+        "\nOr start the proxy yourself, with:\n\n  {}\n\n\
+         nnmatrix uses one it finds running on {}. Then log in, in Emacs:\n\n  \
+         M-x nnmatrix-login RET {}\n",
+        serve_command(args.config.as_deref())?,
+        config::connect_addr(listen),
+        user_id.as_deref().unwrap_or("@you:example.org")
+    );
+    println!(
+        "Once nnmatrix is connected, join your encrypted identity and verify the device \
+         (M-x nnmatrix-e2ee-bootstrap and M-x nnmatrix-e2ee-verify, or):\n\n  \
+         nnmatrix-e2ee ctl bootstrap\n  nnmatrix-e2ee ctl verify\n\n\
+         `nnmatrix-e2ee ctl debug check` shows whether everything is in order."
+    );
+    Ok(())
+}
+
+fn prompt(question: &str) -> anyhow::Result<String> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer)?;
+    anyhow::ensure!(read > 0, "no answer (standard input is closed)");
+    Ok(answer.trim().to_owned())
+}
+
+/// The server name part of a Matrix user ID.
+fn server_name(user_id: &str) -> anyhow::Result<String> {
+    let parsed: &ruma::UserId = user_id
+        .try_into()
+        .with_context(|| format!("{user_id:?} is not a Matrix user ID (expected @name:server)"))?;
+    Ok(parsed.server_name().to_string())
+}
+
+/// Client-server discovery per the spec's `.well-known` flow: ask `origin`
+/// (https://<server name>) where the homeserver lives; if it says nothing,
+/// the homeserver is `origin` itself.
+pub async fn discover(http: &reqwest::Client, origin: &Url) -> anyhow::Result<Url> {
+    let well_known = origin.join("/.well-known/matrix/client")?;
+    let advertised = match http.get(well_known).send().await {
+        Ok(response) if response.status().is_success() => response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|body| {
+                body.pointer("/m.homeserver/base_url")?
+                    .as_str()
+                    .map(ToOwned::to_owned)
+            }),
+        // No .well-known, or the host does not answer at all: fall through.
+        _ => None,
+    };
+    match advertised {
+        Some(base_url) => config::parse_homeserver(base_url.trim_end_matches('/'))
+            .with_context(|| format!("{origin} advertises an unusable homeserver URL")),
+        None => config::parse_homeserver(origin.as_str()),
+    }
+}
+
+/// Make sure a Matrix homeserver answers at `homeserver` before writing it
+/// into a config that would otherwise fail later and less obviously.
+pub async fn check_homeserver(http: &reqwest::Client, homeserver: &Url) -> anyhow::Result<()> {
+    let url = homeserver.join("/_matrix/client/versions")?;
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("could not reach {homeserver}"))?;
+    let status = response.status();
+    let is_matrix = status.is_success()
+        && response
+            .json::<serde_json::Value>()
+            .await
+            .is_ok_and(|body| body.get("versions").is_some());
+    anyhow::ensure!(
+        is_matrix,
+        "{homeserver} does not look like a Matrix homeserver ({status} on /_matrix/client/versions); \
+         pass --homeserver with the right URL"
+    );
+    Ok(())
+}
+
+pub fn render_config(listen: SocketAddr, homeserver: &Url) -> String {
+    let homeserver = homeserver.as_str().trim_end_matches('/');
+    format!(
+        r#"# nnmatrix-e2ee configuration (written by `nnmatrix-e2ee setup`)
+
+# Where the proxy listens. nnmatrix reads it from here.
+listen = "{listen}"
+
+# Your real homeserver (the client-server API base URL).
+homeserver = "{homeserver}"
+
+# Where crypto stores and media key caches live.
+# store_dir = "~/.local/share/nnmatrix-e2ee"   # default
+
+# tracing filter: error | warn | info | debug | trace, or e.g. "nnmatrix_e2ee=debug"
+# log_level = "info"
+
+# Optional: encrypt the sqlite crypto store. Either the passphrase itself or,
+# better, a command that prints it (a password manager, secret-tool, ...).
+# store_passphrase_command = "pass show nnmatrix-e2ee/store"
+# store_passphrase = "..."
+
+# Optional: the token the /_nnmatrix admin API requires. Without it, the proxy
+# draws a new one each time it starts and writes it to .admin-token in the
+# store directory, where `nnmatrix-e2ee ctl` and Emacs find it.
+# admin_token = "..."
+"#
+    )
+}
+
+/// Write the config, readable by the owner only: it may hold secrets.
+pub fn write_config(path: &Path, contents: &str) -> anyhow::Result<()> {
+    crate::secret::write_private(path, contents.as_bytes())
+}
+
+fn exe_path() -> anyhow::Result<PathBuf> {
+    std::env::current_exe().context("could not determine the path of this executable")
+}
+
+/// The command line that starts the proxy with this setup's config.
+fn serve_command(custom_config: Option<&Path>) -> anyhow::Result<String> {
+    Ok(render_serve_command(&exe_path()?, custom_config))
+}
+
+fn render_serve_command(exe: &Path, custom_config: Option<&Path>) -> String {
+    let quote = |path: &Path| {
+        let text = path.display().to_string();
+        if text.contains(char::is_whitespace) {
+            format!("\"{text}\"")
+        } else {
+            text
+        }
+    };
+    match custom_config {
+        Some(config) => format!("{} serve --config {}", quote(exe), quote(config)),
+        None => format!("{} serve", quote(exe)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServeArgs;
+    use crate::testutil::FakeHomeserver;
+
+    #[test]
+    fn server_name_comes_from_the_user_id() {
+        assert_eq!(server_name("@ben:example.org").unwrap(), "example.org");
+        assert_eq!(
+            server_name("@a:matrix.example.org:8448").unwrap(),
+            "matrix.example.org:8448"
+        );
+        for bad in ["ben", "ben@example.org", "@ben", ""] {
+            let error = server_name(bad).unwrap_err().to_string();
+            assert!(error.contains("not a Matrix user ID"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn written_config_loads_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/dir/config.toml");
+        let homeserver: Url = "https://matrix.example.org".parse().unwrap();
+        let listen: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+        write_config(&path, &render_config(listen, &homeserver)).unwrap();
+
+        // What setup writes is what serve reads.
+        let args = ServeArgs {
+            config: Some(path.clone()),
+            ..Default::default()
+        };
+        let config = crate::config::Config::load(&args).unwrap();
+        assert_eq!(config.listen, listen);
+        assert_eq!(config.homeserver, Some(homeserver));
+        assert_eq!(config.store_passphrase, None);
+        assert_eq!(config.admin_token, None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn serve_command_runs_this_binary_with_this_config() {
+        assert_eq!(
+            render_serve_command(Path::new("/home/me/.cargo/bin/nnmatrix-e2ee"), None),
+            "/home/me/.cargo/bin/nnmatrix-e2ee serve"
+        );
+        assert_eq!(
+            render_serve_command(
+                Path::new("/opt/my tools/nnmatrix-e2ee"),
+                Some(Path::new("/etc/nnmatrix e2ee.toml")),
+            ),
+            "\"/opt/my tools/nnmatrix-e2ee\" serve --config \"/etc/nnmatrix e2ee.toml\""
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_follows_well_known() {
+        let http = reqwest::Client::new();
+        // The server named in the user ID delegates to another host.
+        let homeserver = FakeHomeserver::start().await;
+        let delegating = FakeHomeserver::start().await;
+        delegating.lock().well_known = Some(serde_json::json!({
+            "m.homeserver": { "base_url": format!("{}", homeserver.url) },
+        }));
+        let found = discover(&http, &delegating.url).await.unwrap();
+        assert_eq!(found, homeserver.url);
+        check_homeserver(&http, &found).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovery_falls_back_to_the_server_itself() {
+        let http = reqwest::Client::new();
+        // No .well-known at all: the server name is the homeserver.
+        let homeserver = FakeHomeserver::start().await;
+        assert_eq!(
+            discover(&http, &homeserver.url).await.unwrap(),
+            homeserver.url
+        );
+
+        // A .well-known without a homeserver entry says nothing either.
+        homeserver.lock().well_known = Some(serde_json::json!({ "m.identity_server": {} }));
+        assert_eq!(
+            discover(&http, &homeserver.url).await.unwrap(),
+            homeserver.url
+        );
+
+        // One that names something unusable is an error, not a silent guess.
+        homeserver.lock().well_known = Some(serde_json::json!({
+            "m.homeserver": { "base_url": "https://example.org/some/path" },
+        }));
+        let error = discover(&http, &homeserver.url).await.unwrap_err();
+        assert!(format!("{error:#}").contains("unusable homeserver URL"));
+    }
+
+    #[tokio::test]
+    async fn a_non_matrix_server_is_rejected_before_writing_anything() {
+        let http = reqwest::Client::new();
+        // Something answers, but it is not a homeserver.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url: Url = format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().fallback(|| async { "hello" });
+            axum::serve(listener, app).await.unwrap();
+        });
+        let error = check_homeserver(&http, &url).await.unwrap_err().to_string();
+        assert!(
+            error.contains("does not look like a Matrix homeserver"),
+            "{error}"
+        );
+
+        // Nothing answers at all: a port that was just released.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dead: Url = format!("http://127.0.0.1:{port}").parse().unwrap();
+        let error = check_homeserver(&http, &dead)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("could not reach"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn setup_writes_a_working_config() {
+        let homeserver = FakeHomeserver::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let args = |force| SetupArgs {
+            user_id: Some("@ben:example.org".to_owned()),
+            homeserver: Some(homeserver.url.to_string()),
+            listen: "127.0.0.1:9002".parse().unwrap(),
+            config: Some(path.clone()),
+            force,
+        };
+        run(args(false)).await.unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("listen = \"127.0.0.1:9002\""));
+        assert!(written.contains(&format!(
+            "homeserver = \"{}\"",
+            homeserver.url.as_str().trim_end_matches('/')
+        )));
+
+        // Running it again must not clobber what the user has since edited.
+        std::fs::write(&path, format!("{written}\nadmin_token = \"mine\"\n")).unwrap();
+        run(args(false)).await.unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("admin_token = \"mine\"")
+        );
+        // Unless asked to.
+        run(args(true)).await.unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("admin_token = \"mine\"")
+        );
+    }
+}

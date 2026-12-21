@@ -1,0 +1,123 @@
+#!/bin/sh
+# End-to-end test against a real homeserver: nnmatrix in a Gnus in batch
+# Emacs, through the E2EE proxy, to a throwaway homeserver on loopback, with
+# two accounts.  Usage:
+#   scripts/live-test [WORKDIR]
+# NNMATRIX_LIVE_SERVER: synapse (default; from Guix) or tuwunel (the binary
+# in NNMATRIX_TUWUNEL: the project's releases have static ones).
+# NNMATRIX_LIVE_PROTOCOL: auto (default) or v3, for /v3/sync.
+# Needs: guix (for synapse), a built proxy (cd e2ee && cargo build --release).
+set -eu
+server=${NNMATRIX_LIVE_SERVER:-synapse}
+tuwunel=${NNMATRIX_TUWUNEL:-$HOME/.cache/nnmatrix-dev/tuwunel/tuwunel}
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=${1:-$(mktemp -d)}
+port=${NNMATRIX_LIVE_PORT:-18018}
+proxy_port=${NNMATRIX_LIVE_PROXY_PORT:-18019}
+mkdir -p "$work"
+cd "$work"
+mkdir hs proxy home
+
+start_synapse() {
+  guix shell synapse -- python3 -m synapse.app.homeserver --server-name localhost \
+    --config-path hs/homeserver.yaml --data-directory hs --generate-config \
+    --report-stats=no >/dev/null
+  python3 - hs/homeserver.yaml "$port" <<'PY'
+import sys, re
+path, port = sys.argv[1], sys.argv[2]
+s = open(path).read()
+s = s.replace("port: 8008", f"port: {port}")
+s = s.replace("bind_addresses: ['::1', '127.0.0.1']", "bind_addresses: ['127.0.0.1']")
+s += """
+suppress_key_server_warning: true
+trusted_key_servers: []
+rc_message: {per_second: 1000, burst_count: 1000}
+rc_login:
+  address: {per_second: 1000, burst_count: 1000}
+  account: {per_second: 1000, burst_count: 1000}
+  failed_attempts: {per_second: 1000, burst_count: 1000}
+rc_joins:
+  local: {per_second: 1000, burst_count: 1000}
+rc_invites:
+  per_room: {per_second: 1000, burst_count: 1000}
+  per_user: {per_second: 1000, burst_count: 1000}
+"""
+open(path, "w").write(s)
+PY
+  # In a process group of its own, so that stopping it stops Synapse too, not
+  # only the guix shell around it (which left Synapse holding the port).
+  setsid guix shell synapse -- python3 -m synapse.app.homeserver --config-path hs/homeserver.yaml \
+    >hs/stdout.log 2>&1 &
+  synapse=$!
+  trap 'kill -- -$synapse 2>/dev/null || kill $synapse 2>/dev/null || true' EXIT INT TERM
+}
+
+register_synapse() {
+  for user in alice bob; do
+    guix shell synapse -- register_new_matrix_user -u "$user" -p "${user}pw" --no-admin \
+      -c hs/homeserver.yaml "http://127.0.0.1:$port" >/dev/null
+  done
+}
+
+start_tuwunel() {
+  test -x "$tuwunel" || { echo "No Tuwunel at $tuwunel (NNMATRIX_TUWUNEL)" >&2; exit 2; }
+  cat >hs/tuwunel.toml <<TOML
+[global]
+server_name = "localhost"
+database_path = "$work/hs/db"
+
+[global.http.listen]
+address = ["127.0.0.1"]
+port = $port
+
+[global.federation]
+enable = false
+
+[global.registration]
+enable = true
+yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse = true
+displayname_suffix = ""
+
+[global.logging]
+filter = "warn"
+TOML
+  setsid "$tuwunel" -c hs/tuwunel.toml >hs/stdout.log 2>&1 &
+  synapse=$!
+  trap 'kill -- -$synapse 2>/dev/null || kill $synapse 2>/dev/null || true' EXIT INT TERM
+}
+
+# Register USER with password USERpw, answering the dummy stage of
+# user-interactive authentication.
+register_tuwunel() {
+  for user in alice bob; do
+    session=$(curl -sS -X POST "http://127.0.0.1:$port/_matrix/client/v3/register" \
+                -H 'Content-Type: application/json' \
+                -d "{\"username\":\"$user\",\"password\":\"${user}pw\"}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session",""))')
+    curl -fsS -X POST "http://127.0.0.1:$port/_matrix/client/v3/register" \
+         -H 'Content-Type: application/json' \
+         -d "{\"username\":\"$user\",\"password\":\"${user}pw\",\"auth\":{\"type\":\"m.login.dummy\",\"session\":\"$session\"}}" \
+         >/dev/null
+  done
+}
+
+start_$server
+for i in $(seq 1 120); do
+  if curl -fsS "http://127.0.0.1:$port/_matrix/client/versions" >/dev/null 2>&1; then break; fi
+  sleep 0.5
+done
+curl -fsS "http://127.0.0.1:$port/_matrix/client/versions" >/dev/null
+register_$server
+
+cat >proxy/config.toml <<TOML
+listen = "127.0.0.1:$proxy_port"
+store_dir = "$work/proxy/store"
+TOML
+
+site=${NNMATRIX_SITE_LISP:-$HOME/.guix-home/profile/share/emacs/site-lisp}
+NNMATRIX_SITE_LISP="$site" HOME="$work/home" \
+NNMATRIX_E2EE_PROGRAM="${NNMATRIX_E2EE_PROGRAM:-$root/e2ee/target/release/nnmatrix-e2ee}" \
+NNMATRIX_LIVE_PROXY_CONFIG="$work/proxy/config.toml" \
+NNMATRIX_LIVE_HOMESERVER="http://127.0.0.1:$port" \
+  "$root/scripts/emacs-batch" -l "$root/tests/live/nnmatrix-live.el" \
+  -f nnmatrix-live-run

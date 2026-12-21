@@ -1,0 +1,58 @@
+[package]
+name = "nnmatrix-e2ee"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Transparent end-to-end encryption proxy for nnmatrix, built on matrix-sdk-crypto"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/bhwdev/nnmatrix"
+
+[dependencies]
+# When bumping the matrix-sdk-* crates, set ruma to the version their workspace
+# Cargo.toml requires so types unify, and rusqlite (below) to the one
+# matrix-sdk-sqlite uses: only one libsqlite3-sys may be linked.
+matrix-sdk-crypto = { version = "0.20.0", features = ["automatic-room-key-forwarding"] }
+# For the types matrix-sdk-crypto hands out but does not re-export
+# (why a message did not decrypt, withheld codes).
+matrix-sdk-common = "0.20.0"
+matrix-sdk-sqlite = { version = "0.20.0", default-features = false, features = ["crypto-store", "bundled"] }
+ruma = { version = "0.18", features = ["client-api-c", "rand"] }
+
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+axum = { version = "0.8", features = ["macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "rustls-native-certs", "charset", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+anyhow = "1"
+base64 = "0.22"
+thiserror = "2"
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+rpassword = "7"
+dirs = "7"
+http = "1"
+httpdate = "1"
+futures-util = "0.3"
+toml = "1"
+bytes = "1"
+percent-encoding = "2"
+getrandom = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+socket2 = "0.6"
+tempfile = "3"
+
+# Release binaries (CI): `cargo build --profile dist`.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+strip = true
+codegen-units = 1

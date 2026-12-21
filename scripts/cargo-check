@@ -1,0 +1,8 @@
+#!/bin/sh
+# Format check, lints and tests of the E2EE proxy crate.
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root/e2ee"
+"$root/scripts/cargo" fmt --check
+"$root/scripts/cargo" clippy --all-targets --locked -- -D warnings
+"$root/scripts/cargo" test --locked

@@ -1,0 +1,33 @@
+{
+  "pos": "11",
+  "lists": {"all": {"count": 3}},
+  "rooms": {
+    "!room:example.org": {
+      "membership": "join",
+      "timeline": [
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$msg1",
+         "origin_server_ts": 3000, "content": {"msgtype": "m.text", "body": "hello"}},
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$msg2",
+         "origin_server_ts": 4000, "content": {"msgtype": "m.text", "body": "news"}}
+      ],
+      "limited": true,
+      "prev_batch": "p10",
+      "notification_count": 2,
+      "highlight_count": 1
+    },
+    "!new:example.org": {
+      "initial": true,
+      "membership": "join",
+      "name": "New Room",
+      "timeline": [
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$old",
+         "origin_server_ts": 500, "content": {"msgtype": "m.text", "body": "old"}},
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$live",
+         "origin_server_ts": 5000, "content": {"msgtype": "m.text", "body": "live"}}
+      ],
+      "prev_batch": "p0",
+      "num_live": 1
+    }
+  },
+  "extensions": {}
+}

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Byte-compile the package beside its sources, to load it from here.
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+rm -f ./*.elc
+scripts/emacs-batch -f batch-byte-compile nnmatrix*.el 2>&1 | grep -v -e '^Wrote' -e '^$' || true
+ls ./*.elc >/dev/null

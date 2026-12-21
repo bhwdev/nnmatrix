@@ -1,0 +1,69 @@
+{
+  "pos": "10",
+  "lists": {"all": {"count": 3}},
+  "rooms": {
+    "!room:example.org": {
+      "initial": true,
+      "membership": "join",
+      "name": "Test Room",
+      "joined_count": 2,
+      "invited_count": 0,
+      "required_state": [
+        {"type": "m.room.create", "state_key": "", "sender": "@me:example.org",
+         "event_id": "$create", "origin_server_ts": 1000, "content": {"room_version": "10"}},
+        {"type": "m.room.topic", "state_key": "", "sender": "@me:example.org",
+         "event_id": "$topic", "origin_server_ts": 1150, "content": {"topic": "A topic"}},
+        {"type": "m.room.member", "state_key": "@me:example.org", "sender": "@me:example.org",
+         "event_id": "$m-me", "origin_server_ts": 1200,
+         "content": {"membership": "join", "displayname": "Me"}}
+      ],
+      "timeline": [
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$msg1",
+         "origin_server_ts": 3000, "content": {"msgtype": "m.text", "body": "hello"}}
+      ],
+      "prev_batch": "p9",
+      "limited": true,
+      "num_live": 0,
+      "bump_stamp": 9,
+      "notification_count": 1,
+      "highlight_count": 0
+    },
+    "!dm:example.org": {
+      "initial": true,
+      "membership": "join",
+      "name": "Bob",
+      "heroes": [{"user_id": "@bob:example.org", "displayname": "Bob", "avatar_url": "mxc://example.org/bob"}],
+      "joined_count": 2,
+      "required_state": [],
+      "timeline": [
+        {"type": "m.room.message", "sender": "@bob:example.org", "event_id": "$dm1",
+         "origin_server_ts": 2000, "content": {"msgtype": "m.text", "body": "hi"}}
+      ],
+      "prev_batch": "p8",
+      "num_live": 0
+    },
+    "!invited:example.org": {
+      "initial": true,
+      "membership": "invite",
+      "invite_state": [
+        {"type": "m.room.name", "state_key": "", "sender": "@carol:example.org",
+         "content": {"name": "Invited Room"}},
+        {"type": "m.room.member", "state_key": "@me:example.org", "sender": "@carol:example.org",
+         "content": {"membership": "invite"}}
+      ]
+    }
+  },
+  "extensions": {
+    "account_data": {
+      "global": [{"type": "m.direct", "content": {"@bob:example.org": ["!dm:example.org"]}}],
+      "rooms": {"!room:example.org": [{"type": "m.fully_read", "content": {"event_id": "$msg1"}}]}
+    },
+    "receipts": {
+      "rooms": {"!room:example.org": {"type": "m.receipt", "content": {
+        "$msg1": {"m.read": {"@bob:example.org": {"ts": 3500}}}}}}
+    },
+    "typing": {
+      "rooms": {"!room:example.org": {"type": "m.typing", "content": {"user_ids": ["@bob:example.org"]}}}
+    }
+  }
+}

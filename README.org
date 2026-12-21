@@ -1,0 +1,90 @@
+#+title: nnmatrix
+
+A [[https://www.gnu.org/software/emacs/manual/html_node/gnus/][Gnus]] back end for [[https://matrix.org/][Matrix]], with end-to-end encryption: rooms are read, and written to, like mail.
+
+- Each network your rooms are bridged to is a group, each conversation in a room a thread, each message an article. Rooms can have groups of their own.
+- Scanning for news and entering groups never wait for the network: messages arrive in the background, in a local store.
+- What is read in Gnus is read on your phone, and the other way round.
+- Encrypted rooms are read and written like others, through a proxy on your machine built on the official [[https://github.com/matrix-org/matrix-rust-sdk][matrix-sdk-crypto]] (see [[file:e2ee/README.org][e2ee/README.org]]).
+- Everything that has arrived can be searched, encrypted rooms too, with ~gnus-search~.
+
+* Installing
+
+Emacs 29.1 or later, built with SQLite, and [[https://elpa.gnu.org/packages/plz.html][plz]].
+
+#+begin_src emacs-lisp
+  (use-package nnmatrix
+    :load-path "~/nnmatrix"
+    :after gnus)
+
+  (add-to-list 'gnus-secondary-select-methods '(nnmatrix "matrix"))
+#+end_src
+
+Start Gnus, then ~M-x nnmatrix-login~, once. It gets the proxy first: a release's prebuilt binary, or one built with cargo from this repository (on Guix, with a toolchain from Guix). nnmatrix is then a new device of yours, which your other devices ask you to verify:
+
+- with the recovery key: ~M-x nnmatrix-recovery-restore~, which also brings the keys of old encrypted messages;
+- or with another device: ~M-x nnmatrix-verify~.
+
+~M-x nnmatrix-e2ee-check~ says what, if anything, is wrong.
+
+With several accounts, each has a server: ~(nnmatrix "work" (nnmatrix-user-id "@me:work.example"))~.
+
+* Reading
+
+Groups are named after the networks (~facebook~, ~slack~, ~whatsapp~; ~matrix~ for rooms that are not bridged) and appear as their first messages arrive. ~nnmatrix-group-rules~ decides otherwise:
+
+#+begin_src emacs-lisp
+  (setq nnmatrix-group-rules
+        '(("\\`general\\'" . t)                  ; a group of its own
+          ("!abc:example.org" . "family")        ; by room ID
+          ((lambda (room) (plist-get room :direct)) . "people")))
+#+end_src
+
+- *Conversations.* Replies and Matrix threads are threads. Any other message belongs to its room's current conversation, which ends after eight hours of silence (~nnmatrix-conversation-silence~).
+- *Edits* replace the text, *reactions* are a line below it, and *redacted* messages keep their text, marked as redacted.
+- *Images* up to 5 MB are fetched as the message is shown (~nnmatrix-image-max-size~); other files are buttons.
+- *Older messages:* ~M-x nnmatrix-summary-older~, in a summary, fetches those before a room's first one, or before one that says some are missing.
+- *Receipts* are sent for a room when nothing in it is unread in Gnus any more: a message you leave unread keeps the room unread on your phone. ~nnmatrix-read-receipts~ makes them private. A message of yours, written anywhere, reads what came before it, as a receipt would: in its thread, or outside threads.
+- *Notifications:* ~M-x nnmatrix-room-notifications~ (in a summary, ~nnmatrix-summary-notifications~) sets a room's as Element does: as by default, for all messages, for mentions and keywords, or never. Other programs can ask ~nnmatrix-push-room-notifications~ how a room notifies, ~nnmatrix-push-message-notifies-p~ whether a message does by your push rules, and ~nnmatrix-push-quiet-p~ whether it is from a room set to mentions and keywords, or muted, and would not.
+- *Scoring* can use the headers ~X-Matrix-Room~, ~X-Matrix-Type~ (~m.notice~ is what bots say) and ~X-Matrix-Mention~, once they are in ~gnus-extra-headers~.
+
+Searching (~G G~ in the group buffer) takes Gnus's query language: ~from:alice room:family dinner not "next week"~.
+
+~M-x nnmatrix-disconnect~ stops syncing until ~M-x nnmatrix-connect~; leaving Gnus does, too. ~M-x nnmatrix-status~ says how things are.
+
+* Writing
+
+Off until you set ~nnmatrix-sending~, as it is easy to take a followup for private mail.
+
+- A *followup* (~f~) answers a message, in its thread if it is in one. It says which message it answers unless that is the room's latest. Replying by mail does the same: there is no mail to rooms.
+- A *new message*: ~a~ in a group, or ~M-x nnmatrix-compose~, asks for the room. The draft's ~X-Matrix-Room~ header says where it goes.
+- The text is *Org*, sent as HTML, with the source as plain text. ~@Name~ mentions a member, and completes.
+- *Attachments* are sent as messages of their own.
+- ~M-x nnmatrix-summary-react~, ~-edit~, ~-redact~; ~C~ (cancel) redacts as well.
+
+A draft that fails to be sent stays, and sending it again cannot say it twice. ~Gcc~, moving and copying articles cannot post.
+
+* Where things are
+
+| What                                  | Where                                                              |
+|---------------------------------------+--------------------------------------------------------------------|
+| Messages, article numbers, read state | ~nnmatrix/~ under ~gnus-directory~, one SQLite file per account     |
+| Logins, with their access tokens      | ~sessions.eld~ beside them, readable by you only                    |
+| Encryption keys                       | =~/.local/share/nnmatrix-e2ee/=                                    |
+| Fetched files                         | ~nnmatrix-media/~ under ~user-emacs-directory~                      |
+
+Messages are stored in the clear, those of encrypted rooms too. Back the first two up together with Gnus's ~newsrc.eld~, whose ticks name articles by number. A store that is lost fills again with what the homeserver has; a lost key store is a new device.
+
+* Development
+
+~scripts/compile~ checks the Lisp and ~scripts/test~ tests it; ~scripts/cargo-check~ does both for the proxy; ~scripts/live-test~ runs Gnus against a throwaway homeserver. (~make check~ runs the first three.)  ~scripts/build~ compiles the package in place. [[file:spec.org][spec.org]] has the design, and why it is so.
+
+* Not here
+
+Calls, typing notifications, invitations, joining and leaving rooms, room settings but notifications, and desktop notifications: use another client for those.
+
+* Licence
+
+GPL-3.0-or-later.
+
+Some inspiration comes from [[https://github.com/alphapapa/ement.el][Ement.el]], by Adam Porter.

@@ -1,0 +1,6 @@
+.github/
+LICENSE
+Makefile
+scripts/
+spec.org
+tests/

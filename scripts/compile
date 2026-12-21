@@ -1,0 +1,27 @@
+#!/bin/sh
+# Byte-compile the package files, each in a fresh Emacs, writing .elc
+# files to a scratch directory that is searched before the repository.
+# Exit non-zero if any file has a warning or error.  Files may be given as
+# arguments (default: all).
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$(mktemp -d)
+trap 'rm -rf "${out:?}"' EXIT
+cd "$root"
+[ $# -gt 0 ] || set -- nnmatrix-api.el nnmatrix-event.el nnmatrix-store.el nnmatrix-e2ee.el \
+  nnmatrix-codec.el nnmatrix-recovery.el nnmatrix-verify.el nnmatrix-sync.el nnmatrix-push.el \
+  nnmatrix-article.el nnmatrix-search.el nnmatrix-post.el nnmatrix.el
+status=0
+for f in "$@"; do
+  [ -f "$f" ] || continue
+  if ! NNMATRIX_LOAD_FIRST="$out" scripts/emacs-batch \
+       --eval "(setq byte-compile-dest-file-function
+                     (lambda (f) (expand-file-name
+                                  (concat (file-name-nondirectory f) \"c\")
+                                  \"$out\")))" \
+       --eval '(setq byte-compile-error-on-warn t)' \
+       -f batch-byte-compile "$f"; then
+    status=1
+  fi
+done
+exit $status

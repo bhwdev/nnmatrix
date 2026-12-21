@@ -1,0 +1,19 @@
+#!/bin/sh
+# Run Emacs in batch mode with this repository and its dependencies on
+# `load-path', offline.  Dependencies come from Guix Home's site-lisp by
+# default; NNMATRIX_SITE_LISP names another directory of package
+# directories.  NNMATRIX_LOAD_FIRST names a directory searched before all
+# others (e.g. one of compiled files).
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+site=${NNMATRIX_SITE_LISP:-$HOME/.guix-home/profile/share/emacs/site-lisp}
+first=""
+[ -z "$NNMATRIX_LOAD_FIRST" ] || first="-L $NNMATRIX_LOAD_FIRST"
+args=""
+# Nothing else, so that a dependency cannot creep in unnoticed.
+for d in "$site"/plz-* "$site"/plz "$site"/compat-* "$site"/package-lint-*; do
+  [ ! -d "$d" ] || args="$args -L $d"
+done
+# -L options keep their order at the front of `load-path'.
+# shellcheck disable=SC2086
+exec "${EMACS:-emacs}" -Q --batch --eval "(setq backtrace-on-error-noninteractive nil)" $first -L "$root" -L "$root/tests" $args "$@"

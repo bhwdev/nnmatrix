@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run cargo.  Without a cargo on PATH (the Guix System default), run it in
+# a Guix shell with the Rust toolchain and CA certificates for crates.io.
+# NNMATRIX_GC_ROOT names a link to make that keeps this environment, and so
+# what a binary built in it links to, from Guix's garbage collector.
+set -e
+if command -v cargo >/dev/null 2>&1; then exec cargo "$@"; fi
+here=$(cd "$(dirname "$0")" && pwd)
+guix shell rust rust:cargo rust:tools gcc-toolchain pkg-config nss-certs -- \
+  sh -c 'certs="$GUIX_ENVIRONMENT/etc/ssl/certs/ca-certificates.crt"
+         export SSL_CERT_FILE="$certs" CARGO_HTTP_CAINFO="$certs"
+         if [ -n "$NNMATRIX_GC_ROOT" ]; then
+           mkdir -p "$(dirname "$NNMATRIX_GC_ROOT")"
+           ln -sfn "$GUIX_ENVIRONMENT" "$NNMATRIX_GC_ROOT"
+         fi
+         exec cargo "$@"' cargo "$@"
+# Not by `guix shell --root', which fails the first time, before it has
+# registered the root (2026-12).
+if [ -n "$NNMATRIX_GC_ROOT" ]; then
+  exec guix repl -- "$here/gc-root.scm" "$NNMATRIX_GC_ROOT"
+fi

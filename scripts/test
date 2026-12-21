@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run the ERT suites in tests/*-tests.el offline (see scripts/emacs-batch),
+# on the package compiled to a scratch directory, as it is used: a macro
+# taken for a function, say, only fails there.
+# Optional argument: an ERT selector regexp.  Set
+# NNMATRIX_E2EE_TEST_PROGRAM to the proxy's binary to test with it.
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+out=$(mktemp -d)
+trap 'rm -rf "${out:?}"' EXIT
+scripts/emacs-batch \
+  --eval "(setq byte-compile-dest-file-function
+                (lambda (f) (expand-file-name (concat (file-name-nondirectory f) \"c\") \"$out\")))" \
+  -f batch-byte-compile nnmatrix*.el 2>&1 | grep -v -e '^Wrote' -e '^$' || true
+loads=""
+for f in tests/*-tests.el; do loads="$loads -l $f"; done
+sel=${1:+"\"$1\""}
+# shellcheck disable=SC2086
+NNMATRIX_LOAD_FIRST="$out" scripts/emacs-batch -l ert $loads \
+  --eval "(ert-run-tests-batch-and-exit ${sel:-t})"

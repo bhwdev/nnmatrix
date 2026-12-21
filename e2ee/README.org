@@ -1,0 +1,431 @@
+#+title: nnmatrix-e2ee
+
+End-to-end encryption for [[file:../README.org][nnmatrix]], the Emacs Matrix client: a local
+proxy built on the official [[https://github.com/matrix-org/matrix-rust-sdk][matrix-sdk-crypto]], through which nnmatrix
+sends every request.  It is a copy of [[https://github.com/bhwdev/ematrix][ematrix]] 0.2.2's proxy, which began as
+a fork of [[https://github.com/bhwdev/ement-e2ee][ement-e2ee]] 0.20.0; the three share no files, ports or devices.
+
+Tested against the [[https://github.com/matrix-org/complement][official compliance test suite]].
+- [[https://github.com/matrix-org/matrix-spec-proposals/pull/1756][MSC1756]] (cross-signing)
+- [[https://github.com/matrix-org/matrix-spec-proposals/pull/1946][MSC1946]] (secret storage and sharing), in the symmetric form of
+  [[https://github.com/matrix-org/matrix-spec-proposals/pull/2472][MSC2472]] (~m.secret_storage.v1.aes-hmac-sha2~)
+- [[https://github.com/matrix-org/matrix-spec-proposals/pull/2676][MSC2676]] (no unauthorized edits)
+- [[https://github.com/matrix-org/matrix-spec-proposals/pull/2399][MSC2399]] (withheld keys)
+
+=nnmatrix-e2ee.el= installs the proxy, runs it while nnmatrix needs it, and
+supervises it; ~M-x nnmatrix-connect~ does all that as needed.
+
+#+begin_example
+Emacs / nnmatrix  ──plain HTTP──▶  nnmatrix-e2ee (localhost)  ──HTTPS──▶  homeservers
+                                  · decrypts m.room.encrypted in sync/history
+                                  · encrypts your sends (megolm)
+                                  · device keys, to-device, key requests
+                                  · SSSS recovery, cross-signing, key backup
+                                  · encrypted attachments
+#+end_example
+
+* Features
+
+- *Receive*: decrypts ~m.room.encrypted~ events in ~/sync~, ~/messages~,
+  ~/context~, ~/event~, and ~/notifications~ responses; undecryptable events
+  render as a readable placeholder and trigger an automatic room-key request.
+  When the key arrives later, the placeholder is replaced in place.
+- *Send*: transparently encrypts everything sent into encrypted rooms
+  (messages, edits, reactions), including establishing olm sessions and
+  sharing megolm keys with full (not lazy-loaded) room membership.
+- *Join your existing identity*: ~M-x nnmatrix-e2ee-bootstrap~ (or
+  ~ctl bootstrap~) takes your recovery key or passphrase, imports your
+  cross-signing keys from SSSS, signs this device (green shield in Element),
+  and restores your history keys from server-side key backup. New room keys
+  are backed up automatically afterwards.
+- *Verification*: emoji (SAS) verification against your other devices via
+  ~M-x nnmatrix-e2ee-verify~ (~ctl verify~), which asks one question: do the
+  emoji match?
+- *Diagnostics*: ~M-x nnmatrix-e2ee-check~ (~ctl debug check~) tests the
+  whole chain and names the remedy for each problem; further subcommands look
+  into a room, an event, the device lists or the logs.
+- *Media*: uploads are encrypted (spec ~EncryptedFile~, AES-CTR), downloads
+  decrypted on the fly. Media
+  sent to unencrypted rooms is re-uploaded as plaintext automatically.
+- *Multi-account*: sessions are keyed by access token; each gets its own
+  sqlite crypto store under =~/.local/share/nnmatrix-e2ee/=.
+
+* Install
+
+nnmatrix needs the proxy: ~M-x nnmatrix-connect~ gets it when it is missing,
+as ~nnmatrix-e2ee-auto-install~ says (by default it asks how), or get it ahead
+of time with ~M-x nnmatrix-e2ee-install~.  Either way it is
+
+- *downloaded*: the release's prebuilt binary (static Linux x86_64 and
+  aarch64, Apple Silicon macOS), checked against the release's =SHA256SUMS=
+  before it is used; or
+- *built* with ~cargo install --locked~ (Rust ≥ 1.96), from this package's
+  own =e2ee/= directory when its version matches (packages installed from
+  Git have it), else from the release's tag.
+
+It goes to =nnmatrix-e2ee/VERSION/bin/= under ~user-emacs-directory~
+(~nnmatrix-e2ee-binary-directory~).  A new enough ~nnmatrix-e2ee~ on
+~exec-path~, or ~nnmatrix-e2ee-program~, is used instead.
+
+Once connected, join your encrypted identity with ~M-x nnmatrix-e2ee-bootstrap~
+(it asks for the recovery key) and, optionally, verify the device with
+~M-x nnmatrix-e2ee-verify~; after the first sync, a device that is not
+cross-signed yet gets a hint to do so.
+
+The prebuilt binaries carry a build-provenance attestation, which ties them
+to the release workflow run that built them:
+
+#+begin_src sh
+gh attestation verify nnmatrix-e2ee-x86_64-unknown-linux-musl -R bhwdev/nnmatrix
+#+end_src
+
+Elsewhere (Intel macOS, other Unix systems) only the cargo build is offered.
+Native Windows is not supported but WSL is.
+
+** How nnmatrix runs the proxy
+
+- ~nnmatrix-connect~ starts the proxy unless it runs already, waits until it
+  answers, and tells it the account's homeserver (see [[*Homeservers][Homeservers]]).
+  Every request nnmatrix makes, media included, then goes through it.  There
+  is no connecting without it.
+- The proxy runs as a subprocess of Emacs, its output in the =*nnmatrix-e2ee*=
+  buffer (~M-x nnmatrix-e2ee-log~).  When it dies, Emacs restarts it, backing
+  off (1 s, 2 s, 4 s, … at most 60 s); nnmatrix's syncs retry meanwhile, with a
+  backoff of their own.  After four failed starts in a row it stops trying
+  and shows a warning with the proxy's last words.
+- When the last session disconnects, the proxy is stopped
+  (~nnmatrix-e2ee-stop-on-disconnect~).  When Emacs exits, however it exits, the
+  proxy follows: on SIGHUP, or when its standard input, a pipe from Emacs,
+  reaches end of file.
+- A proxy already running on the configured port (from another Emacs, or
+  started by hand) is used rather than a second one started, and replaced
+  when it disappears.  Only a proxy this Emacs started is stopped
+  automatically.
+- After an update of the package, the first ~nnmatrix-connect~ gets the binary
+  the new version needs, as ~nnmatrix-e2ee-auto-install~ says, and restarts a
+  proxy this Emacs runs with it, or replaces an older one found running,
+  after asking.  Once the new proxy answers, the older binaries under
+  ~nnmatrix-e2ee-binary-directory~ are deleted.  The store, with its devices,
+  is kept.
+
+Commands:
+
+| Command                                   | What it does                                                   |
+|-------------------------------------------+----------------------------------------------------------------|
+| ~nnmatrix-e2ee-install~                    | get the binary (~C-u~: fetch it again)                         |
+| ~nnmatrix-e2ee-bootstrap~                  | join your encrypted identity with the recovery key             |
+| ~nnmatrix-e2ee-verify~                     | emoji-verify against another device, in a comint buffer        |
+| ~nnmatrix-e2ee-check~                      | ~ctl debug check~: what is wrong, and the remedy               |
+| ~nnmatrix-e2ee-status~                     | ~ctl status~: sessions, cross-signing, key backup              |
+| ~nnmatrix-e2ee-log~                        | the proxy's log                                                |
+| ~nnmatrix-e2ee-start~, ~-stop~, ~-restart~ | by hand                                                        |
+| ~nnmatrix-e2ee-setup~                      | write a config file with a default homeserver (not needed)     |
+| ~nnmatrix-e2ee-delete-old-binaries~        | remove binaries of older versions                              |
+
+Settings are in ~M-x customize-group RET nnmatrix-e2ee~; among them
+~nnmatrix-e2ee-config-file~ (another config file), ~nnmatrix-e2ee-serve-arguments~
+(e.g. ~("--log-level" "debug")~) and ~nnmatrix-e2ee-startup-timeout~.
+
+** Homeservers
+
+One proxy serves every account, on whatever homeservers they are.  A request
+names its homeserver in a path prefix, =/_nnmatrix/hs/BASE64URL(BASE-URL)/=,
+which the proxy strips; nnmatrix puts it in front of every URL it makes.  A
+request without the prefix goes to the config's ~homeserver~, if any.
+
+The proxy serves only homeservers on its list: the config's ~homeserver~ and
+~homeservers~, and those added through the admin API (~POST
+/_nnmatrix/homeservers~ with ~{"homeserver": URL}~, as ~nnmatrix-connect~ does),
+which it keeps in =homeservers.json= in the store directory.  Otherwise a web
+page, which can make a browser send requests to the proxy, could have it send
+requests anywhere.
+
+** Manual setup
+
+Build and install the binary by hand (Rust ≥ 1.96, ~rustup~ recommended).
+All dependencies, including the
+[[https://github.com/matrix-org/matrix-rust-sdk][matrix-rust-sdk]] crates, are
+released versions from crates.io, locked by =Cargo.lock=.
+
+#+begin_src sh
+cargo install --locked --path e2ee   # puts nnmatrix-e2ee on ~/.cargo/bin
+nnmatrix-e2ee serve                   # in a terminal of its own
+#+end_src
+
+nnmatrix finds a proxy running on the configured port and uses it.  With
+nnmatrix connected:
+
+#+begin_src sh
+nnmatrix-e2ee ctl bootstrap     # join your encrypted identity (asks for the recovery key)
+nnmatrix-e2ee ctl verify        # optional: emoji-verify against another device
+nnmatrix-e2ee ctl debug check   # is everything in order?
+#+end_src
+
+~ctl bootstrap~ imports your cross-signing keys from secret storage, signs
+this device and restores your key backup; the recovery key is prompted for
+(or read from ~--recovery-key-file~), never passed via argv.
+
+~ctl verify~ waits for a verification started on your other device (in
+Element: Settings → Sessions → the nnmatrix session → Verify), or starts one
+itself with ~--device DEVICEID~.  It shows the emoji, asks whether the other
+device shows the same, and reports the result.  Keep nnmatrix connected while
+it runs.
+
+~nnmatrix-e2ee setup --user-id @you:example.org~ finds your homeserver (via
+=.well-known=) and writes =~/.config/nnmatrix-e2ee/config.toml= with it as the
+default homeserver, for clients that do not name one.
+
+On first sync the proxy registers device keys for nnmatrix's device; it shows
+up in Element → Settings → Sessions.
+
+* Configuration
+
+No config file is needed.  =config.example.toml= lists every setting.
+Beyond ~listen~, ~homeserver~ (the default homeserver) and ~homeservers~
+(further homeservers to serve, see [[*Homeservers][Homeservers]]):
+
+- ~store_passphrase_command~ — a shell command that prints the passphrase
+  encrypting the crypto store (~pass show …~, ~secret-tool lookup …~), so it
+  need not sit in the file. ~store_passphrase~ holds it directly instead.
+- ~admin_token~ — the token the ~/_nnmatrix~ admin API requires. Without it,
+  the proxy draws a new one each time it starts and writes it to
+  =.admin-token= in the store directory. ~ctl~ finds it either way, and the
+  listen address, through the same config file (~ctl --config FILE~ for a
+  non-default one). By hand: ~curl -H "Authorization: Bearer $(cat
+  ~/.local/share/nnmatrix-e2ee/.admin-token)" http://127.0.0.1:8010/_nnmatrix/status~.
+- ~store_dir~ — a leading =~= is expanded.
+
+A homeserver has to be https; plain http is accepted only for a homeserver on
+this machine (127.0.0.1, ::1, localhost), and redirects from https to http
+are not followed.
+
+~nnmatrix-e2ee info [--json]~ shows what a proxy started with the config would
+use: the listen address and URL, the homeserver, the store directory.
+
+The proxy shuts down cleanly on SIGINT, SIGTERM and SIGHUP, and, with
+~serve --exit-on-stdin-close~ (as Emacs runs it), when its standard input
+reaches end of file; requests in flight get three seconds to finish.
+
+* Admin CLI
+
+#+begin_example
+nnmatrix-e2ee info [--json]
+nnmatrix-e2ee ctl status
+nnmatrix-e2ee ctl bootstrap [--recovery-key-file FILE]
+nnmatrix-e2ee ctl verify [--device DEVICEID] [--timeout SECS]
+nnmatrix-e2ee ctl verify list|start|show|accept|start-sas|sas-accept|confirm|mismatch|cancel
+nnmatrix-e2ee ctl keys export FILE   # passphrase-protected, Element-compatible
+nnmatrix-e2ee ctl keys import FILE
+nnmatrix-e2ee ctl debug check|session|devices|room|event|logs|log-level|report
+#+end_example
+
+The CLI talks to ~/_nnmatrix/*~ on the proxy's listen address, which it takes
+from the config file (~--proxy URL~ overrides it). The ~verify~ subcommands
+perform single steps of a flow, for scripting. ~GET /_nnmatrix/version~ (name,
+version and process ID) is the one route open without the admin token: it is
+how Emacs tells the proxy from anything else on the port. Asked with
+~?nonce=HEX~, it adds a ~proof~: the HMAC-SHA256, keyed with the admin token,
+of =nnmatrix-e2ee version ADDRESS NONCE=. Emacs uses a proxy only if it can
+check that proof against the token file of its config's store directory,
+which only its owner can read. A process of another user, or a Windows one
+under WSL2, that takes the port first cannot pass it, and so never gets
+nnmatrix's password and access tokens.
+
+* Debugging
+
+Start with ~M-x nnmatrix-e2ee-check~ (~nnmatrix-e2ee ctl debug check~). It tests the homeserver connection,
+the clock, the access token, the published device keys and one-time keys,
+cross-signing, the key backup, whether nnmatrix is syncing and the messages
+still waiting for keys, and prints what to do about each problem; it exits non-zero
+if a check fails. Then, as needed:
+
+#+begin_example
+nnmatrix-e2ee ctl debug event ROOM_ID EVENT_ID   # why this message does (not) decrypt, and the fix
+nnmatrix-e2ee ctl debug room ROOM_ID             # encryption settings, recipients' devices, placeholders
+nnmatrix-e2ee ctl debug devices [USER_ID]        # devices and how far each is trusted
+nnmatrix-e2ee ctl debug session                  # sync activity, counters, pending work
+nnmatrix-e2ee ctl debug logs [--level warn]      # recent log lines, kept in memory
+nnmatrix-e2ee ctl debug log-level nnmatrix_e2ee=debug   # change the log filter without a restart
+nnmatrix-e2ee ctl debug report --output FILE     # all of it as JSON, for a bug report
+#+end_example
+
+Every subcommand takes ~--json~ for the proxy's raw answer and ~--user-id~
+to pick a session when several accounts are connected. The report contains
+Matrix IDs and public keys, but no tokens, passphrases or private keys.
+
+* Caveats
+
+- *Late keys repair placeholders in place.* When the key for an
+  "undecryptable" placeholder arrives (from the sender, another device, a key
+  import or ~ctl bootstrap~), the proxy hands nnmatrix the message, which takes
+  the placeholder's place and becomes unread. Reactions and other events that
+  are no messages become a one-line note instead. The proxy forgets which
+  placeholders it has handed out when it restarts; nnmatrix asks again for
+  those it still has whenever it connects.
+- *The proxy only pumps crypto while nnmatrix is syncing* (its long-poll is the
+  heartbeat): room keys and verification messages reach the proxy inside
+  nnmatrix's ~/sync~ responses. Keep nnmatrix connected during ~ctl verify~;
+  ~ctl debug check~ warns when it has not synced for two minutes.
+- *Session restore*: the proxy re-learns a session nnmatrix has kept from its
+  token via ~/account/whoami~ — nothing to do. If you log out (token
+  invalidated), the session is evicted; log in through the proxy again. A
+  session whose store is gone is refused: see [[#devices][Devices]].
+- *Trust model*: the proxy decrypts regardless of sender-device trust
+  (nnmatrix has no UI to distinguish) and shares room keys with all devices in
+  the room, like other clients' defaults.
+- *Fail closed*: what the proxy cannot encrypt, it does not pass on. When
+  it cannot set up the session of nnmatrix's token (the store does not open,
+  the homeserver does not answer), syncs, sends and uploads get an error
+  (502) instead of going through in the clear; the log says why. A request
+  that a homeserver, or a reverse proxy in front of it, may take for a send
+  or an upload, but not in the form nnmatrix sends them (Synapse's
+  ~POST .../send/TYPE~, asynchronous uploads, paths with dot segments,
+  backslashes or doubled slashes), is turned away (400).
+- *WSL2*: keep the clock NTP-synced (crypto is timestamp-sensitive), bind
+  only on 127.0.0.1 (default), and note that localhost is shared with Windows
+  processes: one reason the admin API always needs its token.
+- *Browsers*: the proxy answers only requests addressed to an IP address or
+  to localhost, so a web page cannot reach it under a name of its own (DNS
+  rebinding). The admin API turns away any request that carries an =Origin=,
+  and every response tells browsers not to run scripts in it or embed it
+  elsewhere (=Content-Security-Policy: sandbox=, =nosniff=,
+  =Cross-Origin-Resource-Policy=). A decrypted attachment is offered as a
+  download unless its type is one a browser shows harmlessly.
+- *Forged events*: a decrypted event keeps only its type and content; the
+  relation (edit, reply, reaction) is the one in the clear, as the homeserver
+  and Element see it. Encrypted events of types only the homeserver sends
+  (state, redactions, receipts, typing) are shown as a notice saying so:
+  otherwise any member of a room could rename it for nnmatrix, change who is
+  in it and what they are called, or hide others' messages.
+
+* Devices
+:PROPERTIES:
+:CUSTOM_ID: devices
+:END:
+
+A device keeps its identity keys for life. Other clients never accept new
+keys for a device ID they know, and Synapse keeps the cross-signing signature
+made over the old ones and ignores every later one. nnmatrix, though, asks for
+the same device ID on every login, whatever has become of the store. So the
+proxy decides which device a login is:
+
+- *There is a store for it*: the login continues that device, however often
+  nnmatrix logs in. If the session was signed out from another client in the
+  meantime, the proxy publishes the device's keys again; it is the same
+  device as before.
+- *There is none* (the first login, or the store directory was deleted):
+  the login is a new device, under an ID the homeserver assigns. Verify it
+  (~ctl bootstrap~), and sign the old session out from another client.
+
+A session that arrives without a login — one nnmatrix saved and restored — is
+refused when its device has keys on the homeserver that the proxy does not
+hold: the store directory was deleted, or another program has used the
+session. Those keys cannot be replaced. nnmatrix's sync then fails, and
+~ctl debug check~ says why; ~M-x nnmatrix-login~ logs in again, as a new
+device.
+
+To start over: sign the nnmatrix session out from another client, delete its
+store directory, connect again.
+
+* Storage
+
+=~/.local/share/nnmatrix-e2ee/{user}/{device}/=:
+
+- =matrix-sdk-crypto.sqlite3= — olm account, sessions, room keys, trust state,
+  and the encryption keys of attachments by mxc URI (needed to download the
+  encrypted media you've received or sent). Encrypted with ~store_passphrase~
+  if there is one, except the attachments' mxc URIs.
+  Earlier versions kept the attachment keys apart, unencrypted, in
+  =media.sqlite=; the proxy moves them into the crypto store and deletes it.
+- =login.json= — the device ID nnmatrix asks for at login, where the proxy chose
+  another: how the next login finds this device again.
+
+The store directory, which the proxy keeps accessible to its owner only
+(mode 700, and everything it creates in it 600), holds =.admin-token=, the
+admin token of the proxy using it; =.lock=, which keeps a second proxy (on
+another port, say) from using the same stores while one runs; and
+=.version=, the newest nnmatrix-e2ee that has used it: an older one refuses to
+start there, since it cannot read what a newer one may have migrated. It
+says which version to install; delete =.version= only if you are certain.
+Each crypto store's own schema version is checked as well (stores from
+before =.version= existed have only that): a store migrated by a newer
+matrix-sdk-sqlite than the proxy's is refused.
+
+Deleting a store directory starts a new device with the next login (see
+[[#devices][Devices]]); it does not repair the old one. The room keys in it are
+gone too, except for those the key backup brings back with ~ctl bootstrap~.
+Prefer keeping it; back it up if you care.
+
+* Development
+
+From the repository root:
+
+#+begin_src sh
+make rust-test     # cargo fmt --check, clippy -D warnings, cargo test (scripts/cargo-check)
+make check         # that, plus byte-compiling and the ERT tests
+#+end_src
+
+or in =e2ee/=:
+
+#+begin_src sh
+cargo test                  # unit tests plus end-to-end tests (see below)
+cargo +1.96 test --locked   # oldest Rust that Install promises
+cargo run -- serve --homeserver https://matrix.org --log-level debug
+curl http://127.0.0.1:8010/_matrix/client/versions   # smoke test
+#+end_src
+
+(=scripts/cargo= runs cargo in a Guix shell where none is on ~PATH~.)
+
+The end-to-end tests (=src/e2e_tests.rs=) run real matrix-sdk-crypto machines
+through the proxy against in-process fake homeservers (=src/testutil.rs=),
+over loopback HTTP: message round trips, ~/notifications~ and history
+decryption, media, key export/import, placeholder repair, device IDs across
+logins, sign-outs and deleted stores, homeservers named by path, ~ctl
+bootstrap~ (SSSS, cross-signing, backup restore), ~ctl verify~ (SAS,
+interactive and step by step) and ~ctl debug~.  =tests/process.rs= runs the
+built binary: signals and end of file on standard input, exit codes, the
+store lock and version marker, ~ctl~ against a live proxy, ~info~, ~setup~.
+None of it needs a network or an account.
+
+The Emacs side's tests (=../tests/nnmatrix-e2ee-tests.el=, ERT) run with the
+others (~scripts/test~); the ones that start a real proxy need
+~NNMATRIX_E2EE_TEST_PROGRAM~:
+
+#+begin_src sh
+(cd e2ee && cargo build)
+NNMATRIX_E2EE_TEST_PROGRAM=e2ee/target/debug/nnmatrix-e2ee scripts/test
+#+end_src
+
+CI (=.github/workflows/ci.yml=) runs ~cargo fmt~, clippy and the tests on
+stable and on Rust 1.96; then it byte-compiles nnmatrix with warnings as
+errors and runs the ERT tests on Emacs 29.4, 30.2 and 31.1.
+
+* Releasing
+
+nnmatrix and its proxy share one version.
+
+1. In one commit, set the same version in =nnmatrix.el='s ~;; Version:~
+   header, in =nnmatrix-e2ee.el='s ~nnmatrix-e2ee-binary-version~ and in
+   =e2ee/Cargo.toml= (then ~cargo build~ to update =Cargo.lock=).
+2. Tag that commit ~vX.Y.Z~ and push the tag alone
+   (~git push origin vX.Y.Z~).  The release workflow
+   (=.github/workflows/release.yml=) checks that the three versions and the
+   tag agree, runs the tests, builds the binaries, writes =SHA256SUMS=,
+   attests the binaries' provenance and publishes the GitHub release.  Run
+   the workflow by hand with ~dry_run~ to build the binaries as workflow
+   artifacts, without a release.
+3. Once the release is published, push master.  Do not rewrite the tagged
+   commit afterwards: the tag has to stay on master.
+
+Whoever installs nnmatrix from Git follows master, so the elisp there must
+always work with the binary its ~nnmatrix-e2ee-binary-version~ names, and
+that binary must be downloadable (or buildable from the checkout): raise the
+version only in a release commit, and let master reach it only after its
+release is out (step 3).  The config must stay readable by newer versions
+too, since an update keeps it and unknown keys are an error
+(~deny_unknown_fields~): give a renamed key a serde alias for its old name,
+and keep accepting a dropped one.
+
+* Licence
+
+GPL-3.0-or-later, as the rest of the repository; see [[file:../LICENSE][LICENSE]].

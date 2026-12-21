@@ -1,0 +1,19 @@
+#!/bin/sh
+# Report package-lint and checkdoc findings.  The exit status is that of
+# package-lint.  Offline, package-lint cannot see package archives, so its
+# "not installable" errors are dropped.
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+files=$(ls nnmatrix*.el)
+status=0
+# shellcheck disable=SC2086
+if scripts/emacs-batch --eval "(progn (require 'package-lint) (setq package-lint-main-file \"nnmatrix.el\"))" \
+     -f package-lint-batch-and-exit $files 2>&1 \
+   | grep -v -e '^Loading' -e '^Entering' -e 'is not installable' -e '^[0-9]* issues* found' -e '^$' | grep .; then
+  status=1
+fi
+for f in $files; do
+  scripts/emacs-batch --eval "(progn (require 'checkdoc) (checkdoc-file \"$f\"))" 2>&1 \
+    | grep -v -e '^Loading' -e '^Warning (emacs): *$' -e '^$'
+done
+exit $status
