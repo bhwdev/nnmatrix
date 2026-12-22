@@ -95,6 +95,39 @@
           (should (string-search "Content-Type: image/png" (article)))
           (should (= 1 (length missing))))))))
 
+(ert-deftest nnmatrix-gnus-image-before-the-connection ()
+  "An image of a message shown as Gnus starts is shown, or fetched later."
+  (nnmatrix-test-with-gnus store
+    (nnmatrix-test-sync
+     store (nnmatrix-test-room
+            "!f" :name "Family" :timeline
+            '(((event_id . "$1") (type . "m.room.message") (sender . "@al:x") (origin_server_ts . 1000)
+               (content (msgtype . "m.image") (body . "cat.png") (url . "mxc://x/cat")
+                        (info (mimetype . "image/png") (size . 4)))))))
+    (let* ((session (cdar nnmatrix-sessions)) (missing nil) (connected 0) (article nil)
+           (nnmatrix-test-answers (list (cons "media/download/x/cat" (lambda (&rest _) "data")))))
+      (cl-letf (((symbol-function 'nnmatrix-connect)
+                 (lambda (_) (cl-incf connected) (setf (nnmatrix-session-connected-p session) t)))
+                (article
+                 (lambda ()
+                   (nnmatrix-request-article 1000001 "matrix" "x")
+                   (with-current-buffer nntp-server-buffer (buffer-string)))))
+        (setf (nnmatrix-session-connected-p session) nil)
+        ;; What cannot wait is told of it, and nobody waits.
+        (let ((nnmatrix-missing-image-function (lambda (&rest args) (push args missing))))
+          (nnmatrix--connect-soon session)
+          (should (string-search "message/external-body" (funcall article)))
+          (should (equal missing (list (list session "mxc://x/cat"))))
+          (should (= connected 0)))
+        ;; Gnus waits for the connection that is about to be made.
+        (should (string-search "Content-Type: image/png" (funcall article)))
+        (should (= connected 1))
+        (should-not (nnmatrix-session-connect-timer session))
+        ;; Disconnected on purpose, it stays so.
+        (setf (nnmatrix-session-connected-p session) nil)
+        (should (string-search "message/external-body" (funcall article)))
+        (should (= connected 1))))))
+
 (ert-deftest nnmatrix-gnus-names-survive ()
   (nnmatrix-test-with-gnus store
     (nnmatrix-gnus-tests--fill store)
@@ -365,6 +398,57 @@ Here, my message reads what came before it."
       (should (equal (found "room:family nice") '(1000005)))
       (should (equal (found "subject:nice") '(1000005)))
       (should-not (found "wine dinner")))))
+
+(ert-deftest nnmatrix-gnus-search-articles ()
+  "What a query finds, the newest first; what the engine would ignore is refused."
+  (nnmatrix-test-with-gnus store
+    (nnmatrix-gnus-tests--fill store)
+    (cl-flet ((found (query) (mapcar #'cdr (nnmatrix-search-articles query))))
+      (should (equal (found "ok") '(1000006 1000007 1000004)))
+      (should (equal (found "ok and from:di") '(1000007)))
+      (should (equal (nnmatrix-search-articles "dinner") '(("nnmatrix+x:matrix" . 1000001))))
+      (should-not (found "wine dinner"))
+      (dolist (query '("ok since:2026-01-01" "(ok or wine) from:di" "ok near wine"
+                       "ok or since:2026-01-01" "ok not since:2026-01-01"))
+        (should-error (found query) :type 'user-error)))
+    ;; Two servers of one account find its messages once.
+    (push (cons "y" (cdar nnmatrix--servers)) nnmatrix--servers)
+    (should (= 1 (length (nnmatrix-search--servers)))))
+  (let ((nnmatrix--servers nil))
+    (should-error (nnmatrix-search "ok") :type 'user-error)))
+
+(ert-deftest nnmatrix-gnus-search-command ()
+  "The display function is given a query that finds something."
+  (nnmatrix-test-with-gnus store
+    (nnmatrix-gnus-tests--fill store)
+    (let* ((shown nil)
+           (nnmatrix-search-display-function (lambda (query) (push query shown))))
+      (nnmatrix-search "ok")
+      (should-error (nnmatrix-search "xylophone") :type 'user-error)
+      (should-error (nnmatrix-search " ") :type 'user-error)
+      (should (equal shown '("ok"))))
+    (nnmatrix-search "ok")
+    (should (derived-mode-p 'gnus-summary-mode))
+    (should (= 3 (length gnus-newsgroup-data)))
+    ;; There, the query is offered to be edited.
+    (cl-letf (((symbol-function 'read-from-minibuffer) (lambda (_ initial &rest _) initial)))
+      (should (equal (nnmatrix-search--read) "ok")))
+    (gnus-summary-exit)))
+
+(ert-deftest nnmatrix-gnus-search-regexp ()
+  "Words are highlighted as the index knows them."
+  (cl-flet ((matches (query string)
+              (let ((case-fold-search t) (regexp (nnmatrix-search-regexp query)))
+                (and regexp (string-match regexp string) (match-string 0 string)))))
+    (should (equal (matches "crepes" "Two Crêpes") "Crêpes"))
+    (should (equal (matches "crêpes" "two crepes") "crepes"))
+    (should-not (matches "pan" "pancake"))
+    (should (equal (matches "pan*" "a pancake") "pan"))
+    (should (equal (matches "\"bring wine\"" "Bring, wine") "Bring, wine"))
+    (should (equal (matches "晚上" "今天晚上") "晚上"))
+    (should (equal (matches "tea or text:wine" "no wine") "wine"))
+    (should-not (nnmatrix-search-regexp "from:di room:family"))
+    (should-not (matches "ok not wine" "wine"))))
 
 (ert-deftest nnmatrix-gnus-not-logged-in ()
   (let ((nnmatrix-sessions nil) (nnmatrix-sync--sessions-read nil)

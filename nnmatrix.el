@@ -131,17 +131,27 @@ Nil for the only one that has logged in.")
                            (not (nnmatrix-session-connected-p session)))
                   ;; Not here: starting the proxy takes a moment, and what is
                   ;; stored can be read without it.
-                  (run-at-time 0 nil #'nnmatrix--connect-quietly user-id))
+                  (nnmatrix--connect-soon session))
                 ;; Of what came before, when nobody asked, Gnus knows nothing.
                 (when (nnmatrix-store-changed store)
                   (nnmatrix--changed session))
                 t)
             (error (nnheader-report 'nnmatrix "%s" (error-message-string err)))))))))
 
-(defun nnmatrix--connect-quietly (user-id)
-  "Connect USER-ID; say if that fails."
-  (with-demoted-errors "%S"
-    (nnmatrix-connect user-id)))
+(defun nnmatrix--connect-soon (session)
+  "Connect SESSION in a moment, unless it is about to be."
+  (unless (nnmatrix-session-connect-timer session)
+    (setf (nnmatrix-session-connect-timer session)
+          (run-at-time 0 nil #'nnmatrix--connect-if-about-to session))))
+
+(defun nnmatrix--connect-if-about-to (session)
+  "Connect SESSION now if `nnmatrix--connect-soon' is about to.
+Say if that fails."
+  (when-let* ((timer (nnmatrix-session-connect-timer session)))
+    (cancel-timer timer)
+    (setf (nnmatrix-session-connect-timer session) nil)
+    (with-demoted-errors "%S"
+      (nnmatrix-connect (nnmatrix-session-user-id session)))))
 
 (defun nnmatrix--regroup-if-needed (store)
   "Move the rooms of STORE if the rules of their groups have changed."

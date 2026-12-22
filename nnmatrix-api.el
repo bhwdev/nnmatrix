@@ -55,6 +55,8 @@
   (timer nil :documentation "Timer of the next attempt, after a failed sync.")
   (retry-delay 0 :documentation "Seconds to wait before that attempt.")
   (error nil :documentation "Why the last sync failed, or nil.")
+  (connect-timer nil :documentation "Timer that will connect it in a moment, or nil.")
+  (awaited nil :documentation "Files to fetch once it syncs, as (MXC . THEN), the last first.")
   (filling nil :documentation "Alist of the rooms whose newest events are being fetched.
 The value is non-nil if more have come since."))
 

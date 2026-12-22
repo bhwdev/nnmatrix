@@ -38,6 +38,7 @@
 
 (defvar mm-extern-function-alist)
 (declare-function mm-disable-multibyte "mm-util")
+(declare-function nnmatrix--connect-if-about-to "nnmatrix")
 
 (defcustom nnmatrix-image-max-size (* 5 1024 1024)
   "Size in bytes up to which an image is fetched when its message is shown.
@@ -136,20 +137,42 @@ Signal an `nnmatrix-error' if that fails."
 
 (defun nnmatrix-fetch-media-later (session mxc then)
   "Fetch MXC, an mxc: URL, on SESSION in the background, and keep it.
-THEN is called, without arguments, once it is kept; not if that
-fails."
+THEN is called, without arguments, once it is kept; not if the
+homeserver refuses it.  While SESSION is not connected, or the
+homeserver out of reach, the file is awaited: it is fetched when
+SESSION syncs (again)."
   (let* ((path (nnmatrix-article--media-path mxc))
+         (await (lambda () (push (cons mxc then) (nnmatrix-session-awaited session))))
          (done (lambda (data)
                  (nnmatrix-article--keep-media mxc data)
-                 (funcall then))))
-    (nnmatrix-api session (concat "media/download/" path)
-      :version "v1" :as 'binary :timeout 120 :queue (nnmatrix-session-queue session)
-      :then done
-      :else (lambda (err)
-              (when (nnmatrix-article--old-server-p err)
-                (nnmatrix-api session (concat "download/" path)
-                  :category "media" :as 'binary :timeout 120 :queue (nnmatrix-session-queue session)
-                  :then done :else #'ignore))))))
+                 (funcall then)))
+         (failed (lambda (err)
+                   ;; No answer at all: not the file's fault.
+                   (unless (nnmatrix-error-status err)
+                     (funcall await)))))
+    (if (not (nnmatrix-session-connected-p session))
+        (funcall await)
+      (condition-case nil
+          (nnmatrix-api session (concat "media/download/" path)
+            :version "v1" :as 'binary :timeout 120 :queue (nnmatrix-session-queue session)
+            :then done
+            :else (lambda (err)
+                    (if (nnmatrix-article--old-server-p err)
+                        (nnmatrix-api session (concat "download/" path)
+                          :category "media" :as 'binary :timeout 120 :queue (nnmatrix-session-queue session)
+                          :then done :else failed)
+                      (funcall failed err))))
+        (nnmatrix-proxy-not-running (funcall await))))))
+
+(defun nnmatrix-fetch-awaited-media (session)
+  "Fetch the files that SESSION could not be asked for before."
+  (let ((awaited (nreverse (nnmatrix-session-awaited session))))
+    (setf (nnmatrix-session-awaited session) nil)
+    (pcase-dolist (`(,mxc . ,then) awaited)
+      (with-demoted-errors "Nnmatrix: %S"
+        (if (nnmatrix-article--kept-media mxc)
+            (funcall then)
+          (nnmatrix-fetch-media-later session mxc then))))))
 
 (defun nnmatrix-article--media-type (content event-type)
   "Return the MIME type of the file of CONTENT, of an event of EVENT-TYPE."
@@ -297,20 +320,22 @@ See `nnmatrix-missing-image-function'."
   (when (and (string-prefix-p "image/" type)
              (<= (or size 0) nnmatrix-image-max-size))
     (or (nnmatrix-article--kept-media mxc)
-        (and nnmatrix-missing-image-function
-             (nnmatrix-session-connected-p session)
-             (progn (funcall nnmatrix-missing-image-function session mxc)
-                    nil))
-        (and (nnmatrix-session-connected-p session)
-             (null nnmatrix-missing-image-function)
-             (condition-case err
-                 (let ((data (nnmatrix-fetch-media session mxc)))
-                   (and (<= (length data) nnmatrix-image-max-size) data))
-               (nnmatrix-error
-                (message "Nnmatrix: No image: %s" (cadr err))
-                nil)
-               ;; Shown without it, then.
-               (quit nil))))))
+        (if nnmatrix-missing-image-function
+            ;; Connected or not: it can be fetched later.
+            (progn (funcall nnmatrix-missing-image-function session mxc)
+                   nil)
+          (condition-case err
+              (progn
+                ;; Gnus shows the message once: a button would stay one.
+                (nnmatrix--connect-if-about-to session)
+                (when (nnmatrix-session-connected-p session)
+                  (let ((data (nnmatrix-fetch-media session mxc)))
+                    (and (<= (length data) nnmatrix-image-max-size) data))))
+            (nnmatrix-error
+             (message "Nnmatrix: No image: %s" (cadr err))
+             nil)
+            ;; Shown without it, then.
+            (quit nil))))))
 
 (defun nnmatrix-article--insert-file (session content event-type)
   "Insert the file of CONTENT, of an event of EVENT-TYPE, as a part.

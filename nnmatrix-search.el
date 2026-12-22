@@ -22,9 +22,15 @@
 ;; the like use it.  It takes Gnus's query language, as in
 ;;
 ;;   from:alice dinner or lunch not "next week"
+;;
+;; `nnmatrix-search' searches all rooms with it, from anywhere, and shows
+;; what it finds as `nnmatrix-search-display-function' has it: by default
+;; in a summary.  For another display there are `nnmatrix-search-articles'
+;; and, to highlight what was searched for, `nnmatrix-search-regexp'.
 
 ;;; Code:
 
+(require 'char-fold)
 (require 'cl-lib)
 (require 'eieio)
 (require 'gnus)
@@ -33,7 +39,19 @@
 (require 'nnmatrix-event)
 (require 'nnmatrix-store)
 
+(defvar nnmatrix--servers)
+(declare-function gnus-group-read-ephemeral-search-group "gnus-group")
 (declare-function nnmatrix--store "nnmatrix")
+(declare-function nnmatrix-article-message "nnmatrix")
+
+(defcustom nnmatrix-search-display-function #'nnmatrix-search-display-summary
+  "Function that shows what `nnmatrix-search' finds.
+Called with the query, which finds something.  It should set
+`nnmatrix-search-query' in the buffer it shows."
+  :type 'function
+  :group 'nnmatrix)
+
+;;;; The engine
 
 (defclass nnmatrix-search-engine (gnus-search-engine)
   ()
@@ -116,6 +134,123 @@ Or nil, if it says nothing."
                      rows))))
 
 (setf (alist-get 'nnmatrix gnus-search-default-engines) 'nnmatrix-search-engine)
+
+;;;; What a query finds
+
+(defun nnmatrix-search--check (query expression)
+  "Signal an error if EXPRESSION, parsed of QUERY, is one the engine ignores.
+It would find more than was asked for.  The engine itself lets it
+pass: Gnus may be asking other servers the same, which know it."
+  (pcase expression
+    ((or (pred stringp) 'and))
+    (`(,(or 'or 'not) . ,(and (pred consp) expressions))
+     (dolist (expression expressions)
+       (nnmatrix-search--check query expression)))
+    (`(,_ . ,(pred stringp)))
+    (_ (user-error "Nnmatrix: Searches know no dates, parentheses or \"near\": %s" query))))
+
+(defun nnmatrix-search--servers ()
+  "Return the names Gnus has for the open servers, one for each account."
+  (or (mapcar (lambda (entry) (concat "nnmatrix:" (car entry)))
+              (cl-remove-duplicates nnmatrix--servers :key #'cdr :from-end t))
+      (user-error "Nnmatrix: No server is open; start Gnus first")))
+
+(defun nnmatrix-search--specs (query)
+  "Return what `gnus-search-run-query' takes to search all rooms for QUERY."
+  `((search-query-spec (query . ,query))
+    (search-group-spec ,@(mapcar #'list (nnmatrix-search--servers)))))
+
+(defun nnmatrix-search-articles (query)
+  "Return the articles QUERY finds, as (GROUP . NUMBER)s, the newest first.
+GROUP is a full name.  All open servers are searched.  Signal a
+`user-error' if QUERY asks for what the engine cannot do."
+  (dolist (expression (gnus-search-parse-query query))
+    (nnmatrix-search--check query expression))
+  (let ((found (cl-loop
+                for hit across (gnus-search-run-query (nnmatrix-search--specs query))
+                for group = (aref hit 0)
+                for number = (aref hit 1)
+                for message = (cdr (nnmatrix-article-message group number))
+                when message collect (cons (nnmatrix-message-ts message) (cons group number)))))
+    (mapcar #'cdr (sort found (lambda (a b)
+                                (if (= (car a) (car b))
+                                    (> (cddr a) (cddr b))
+                                  (> (car a) (car b))))))))
+
+(defun nnmatrix-search--terms (expressions)
+  "Return the words and phrases EXPRESSIONS, a parsed query, look for in messages.
+Not those of senders or rooms, nor those that should not be there."
+  (mapcan (lambda (expression)
+            (pcase expression
+              ((pred stringp) (list expression))
+              (`(or . ,(and (pred consp) either)) (nnmatrix-search--terms either))
+              (`(,(or 'text 'body 'subject) . ,(and (pred stringp) text)) (list text))))
+          expressions))
+
+(defun nnmatrix-search-regexp (query)
+  "Return a regexp of the words QUERY looks for in messages, or nil if of none.
+As the index knows words: whole unless they end in *, their accents
+and what is between them ignored; ideographs and kana one by one.
+Letter case is for the caller to ignore."
+  (let ((regexps
+         (cl-loop
+          for term in (nnmatrix-search--terms (gnus-search-parse-query query))
+          for plain = (replace-regexp-in-string "[\u0300-\u036f]+" "" (string-glyph-decompose term))
+          for words = (split-string plain "[^[:alnum:]]+" t)
+          for edge = (if (string-match-p "[\u2e80-\u9fff\uac00-\ud7af]" plain) "" "\\b")
+          when words
+          collect (concat edge (mapconcat #'char-fold-to-regexp words "[^[:alnum:]]+")
+                          (if (string-suffix-p "*" term) "" edge)))))
+    (and regexps (string-join regexps "\\|"))))
+
+;;;; Searching all rooms
+
+(defvar nnmatrix-search-history nil
+  "Queries of `nnmatrix-search' made before.")
+
+(defvar-local nnmatrix-search-query nil
+  "The query this buffer shows what it finds of.
+`nnmatrix-search' offers it there, to be edited.")
+
+(defun nnmatrix-search--read ()
+  "Ask for a query; where what one finds is shown, that to be edited."
+  (let ((gnus-search-expandable-keys '("from" "room" "text")))
+    (minibuffer-with-setup-hook
+        (lambda ()
+          (add-hook 'completion-at-point-functions #'gnus-search--complete-key-data nil t))
+      (read-from-minibuffer "Search Matrix (from: room: \"a phrase\" begin* or not): "
+                            nnmatrix-search-query gnus-search-minibuffer-map
+                            nil 'nnmatrix-search-history))))
+
+(defun nnmatrix-search-display-summary (query)
+  "Show what QUERY finds in a summary, as Gnus's own searches do."
+  (gnus-group-read-ephemeral-search-group nil (nnmatrix-search--specs query))
+  (when (derived-mode-p 'gnus-summary-mode)
+    (setq nnmatrix-search-query query)))
+
+;;;###autoload
+(defun nnmatrix-search (query)
+  "Show the messages of all rooms that QUERY finds.
+All words must be in a message, its sender's name or its room's.
+QUERY is in Gnus's language: from:NAME, room:NAME, \"a phrase\",
+begin*, A or B, not A.  What is stored is searched, encrypted rooms
+too; older messages are on the homeserver until they are fetched, as
+by `nnmatrix-summary-older'.
+
+`nnmatrix-search-display-function' shows them."
+  (interactive (progn (nnmatrix-search--require)
+                      (list (nnmatrix-search--read))))
+  (nnmatrix-search--require)
+  (when (string-blank-p query)
+    (user-error "Nnmatrix: Nothing to search for"))
+  (unless (nnmatrix-search-articles query)
+    (user-error "Nnmatrix: No message found: %s" query))
+  (funcall nnmatrix-search-display-function query))
+
+(defun nnmatrix-search--require ()
+  "Signal an error unless there is a server to search."
+  (require 'nnmatrix)
+  (nnmatrix-search--servers))
 
 (provide 'nnmatrix-search)
 

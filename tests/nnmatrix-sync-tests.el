@@ -277,6 +277,37 @@ Or as the error CURL of curl's, (NUMBER . TEXT)."
     (should (eq t .extensions.receipts.enabled)))
   (should (nnmatrix-json-parse (cadr (assoc "filter" (plist-get (cdr (nnmatrix-codec-request 'v3 "s" 1 9)) :params))))))
 
+(ert-deftest nnmatrix-sync-fetches-awaited-files ()
+  "Files asked for while there is no connection come with the next one."
+  (nnmatrix-sync-tests--with-session session store
+    (let* ((dir (make-temp-file "nnmatrix-test" t))
+           (nnmatrix-media-directory (file-name-as-directory dir))
+           (kept 0) (then (lambda () (cl-incf kept)))
+           (empty '((pos . "1"))))
+      (unwind-protect
+          (progn
+            (setf (nnmatrix-session-connected-p session) nil)
+            (nnmatrix-fetch-media-later session "mxc://x/cat" then)
+            (should-not nnmatrix-sync-tests--pending)
+            (setf (nnmatrix-session-connected-p session) t)
+            (nnmatrix-sync session)
+            (nnmatrix-sync-tests--answer "sync" empty)
+            (should-not (nnmatrix-session-awaited session))
+            ;; Out of reach: awaited again, until a sync succeeds after one failed.
+            (nnmatrix-sync-tests--fail "media/download/x/cat" nil nil '(7 . "no"))
+            (should (= 1 (length (nnmatrix-session-awaited session))))
+            (nnmatrix-sync-tests--fail "sync" nil nil '(7 . "no"))
+            (nnmatrix-sync session)
+            (nnmatrix-sync-tests--answer "sync" empty)
+            (nnmatrix-sync-tests--answer "media/download/x/cat" "data")
+            (should (= kept 1))
+            ;; Refused: given up.
+            (nnmatrix-fetch-media-later session "mxc://x/dog" then)
+            (nnmatrix-sync-tests--fail "media/download/x/dog" 404 "M_NOT_FOUND")
+            (should-not (nnmatrix-session-awaited session))
+            (should (= kept 1)))
+        (delete-directory dir t)))))
+
 (provide 'nnmatrix-sync-tests)
 
 ;;; nnmatrix-sync-tests.el ends here

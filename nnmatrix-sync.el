@@ -38,6 +38,7 @@
 (require 'nnmatrix-e2ee)
 (require 'nnmatrix-store)
 
+(declare-function nnmatrix-fetch-awaited-media "nnmatrix-article")
 (declare-function nnmatrix-recovery-check "nnmatrix-recovery")
 
 ;;;; Options
@@ -392,6 +393,7 @@ Each response is followed by the next request."
   (setf (nnmatrix-session-process session) nil)
   (when (nnmatrix-session-connected-p session)
     (let* ((first-p (not (nnmatrix-session-has-synced-p session)))
+           (again-p (or first-p (nnmatrix-session-error session)))
            (response (nnmatrix-codec-response (nnmatrix-session-protocol session) answer)))
       (when (stringp (plist-get response :pos))
         (setf (nnmatrix-session-pos session) (plist-get response :pos)))
@@ -407,6 +409,8 @@ Each response is followed by the next request."
               (nnmatrix-sync--fetch-push-rules session)
               (nnmatrix-sync--decrypt-again session)
               (nnmatrix-sync--check-device session))
+            (when again-p
+              (nnmatrix-fetch-awaited-media session))
             (nnmatrix-send-receipts session)
             (nnmatrix-sync--changed session))
         ;; Widen the list until it covers every room.

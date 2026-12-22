@@ -42,13 +42,13 @@ Groups are named after the networks (~facebook~, ~slack~, ~whatsapp~; ~matrix~ f
 
 - *Conversations.* Replies and Matrix threads are threads. Any other message belongs to its room's current conversation, which ends after eight hours of silence (~nnmatrix-conversation-silence~).
 - *Edits* replace the text, *reactions* are a line below it, and *redacted* messages keep their text, marked as redacted.
-- *Images* up to 5 MB are fetched as the message is shown (~nnmatrix-image-max-size~); other files are buttons.
+- *Images* up to 5 MB are fetched as the message is shown (~nnmatrix-image-max-size~), the first of them once Emacs has connected; other files are buttons.
 - *Older messages:* ~M-x nnmatrix-summary-older~, in a summary, fetches those before a room's first one, or before one that says some are missing.
 - *Receipts* are sent for a room when nothing in it is unread in Gnus any more: a message you leave unread keeps the room unread on your phone. ~nnmatrix-read-receipts~ makes them private. A message of yours, written anywhere, reads what came before it, as a receipt would: in its thread, or outside threads.
 - *Notifications:* ~M-x nnmatrix-room-notifications~ (in a summary, ~nnmatrix-summary-notifications~) sets a room's as Element does: as by default, for all messages, for mentions and keywords, or never. Other programs can ask ~nnmatrix-push-room-notifications~ how a room notifies, ~nnmatrix-push-message-notifies-p~ whether a message does by your push rules, and ~nnmatrix-push-quiet-p~ whether it is from a room set to mentions and keywords, or muted, and would not.
 - *Scoring* can use the headers ~X-Matrix-Room~, ~X-Matrix-Type~ (~m.notice~ is what bots say) and ~X-Matrix-Mention~, once they are in ~gnus-extra-headers~.
 
-Searching (~G G~ in the group buffer) takes Gnus's query language: ~from:alice room:family dinner not "next week"~.
+Searching takes Gnus's query language: ~from:alice room:family dinner not "next week"~. ~G G~ in the group buffer searches the groups there, ~M-x nnmatrix-search~ all rooms, from anywhere. ~nnmatrix-search-display-function~ shows what that finds, by default in a summary; for a display of your own, ~nnmatrix-search-articles~ returns the articles, the newest first, and ~nnmatrix-search-regexp~ what to highlight. Only what is stored is found.
 
 ~M-x nnmatrix-disconnect~ stops syncing until ~M-x nnmatrix-connect~; leaving Gnus does, too. ~M-x nnmatrix-status~ says how things are.
 
