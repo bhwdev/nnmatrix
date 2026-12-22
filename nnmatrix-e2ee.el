@@ -61,7 +61,7 @@
   :link '(url-link "https://github.com/bhwdev/nnmatrix")
   :prefix "nnmatrix-e2ee-")
 
-(defconst nnmatrix-e2ee-binary-version "0.1.0"
+(defconst nnmatrix-e2ee-binary-version "0.2.0"
   "The version of the nnmatrix-e2ee proxy this package is made for.
 A binary at least this new is accepted; `nnmatrix-e2ee-install' gets
 exactly this one.")

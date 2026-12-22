@@ -5,7 +5,7 @@
 ;; Author: Ben H. W. <foss@bhw.name>
 ;; Maintainer: Ben H. W. <foss@bhw.name>
 ;; URL: https://github.com/bhwdev/nnmatrix
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "29.1") (plz "0.9"))
 ;; Keywords: comm, news
 
