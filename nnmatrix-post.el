@@ -42,11 +42,13 @@
 
 (declare-function nnmatrix--session "nnmatrix")
 (declare-function nnmatrix--summary-message "nnmatrix")
+(declare-function emoji--init "emoji" (&optional force inhibit-adjust))
 (declare-function image-size "image.c" (spec &optional pixels frame)) ; Not without images.
 (declare-function org-export-string-as "ox")
 (declare-function org-export-data "ox")
 (declare-function org-element-property "org-element")
 (defvar nnmatrix--servers)
+(defvar emoji--all-bases)
 (defvar org-inhibit-startup)
 (defvar org-mode-hook)
 (defvar org-export-with-smart-quotes)
@@ -60,6 +62,12 @@ Nil by default: a followup is easily mistaken for private mail."
 (defcustom nnmatrix-plain-networks '("telegram")
   "Networks whose rooms are sent plain text only, by their groups' names.
 Some bridges spoil formatting.  See `nnmatrix-networks'."
+  :type '(repeat string)
+  :group 'nnmatrix)
+
+(defcustom nnmatrix-quick-reactions '("👍" "❤️" "😂" "🎉" "😮" "😢" "👀" "✅" "🙏")
+  "Reactions `nnmatrix-summary-react' offers under the keys 1 to 9, in order.
+Any after the ninth are not offered; 0 asks for any other emoji."
   :type '(repeat string)
   :group 'nnmatrix)
 
@@ -566,10 +574,46 @@ From Lisp, to ROOM of SESSION, as `nnmatrix-read-room' returns them."
         (nnmatrix-error (user-error "Nnmatrix: %s" (cadr err))))
       (message "Nnmatrix: Redacted"))))
 
+(defvar nnmatrix-reaction-history nil
+  "Names of the emoji chosen with `nnmatrix-post--read-emoji'.")
+
+(defun nnmatrix-post--read-emoji (prompt)
+  "Ask with PROMPT for an emoji by its name, with completion; return it.
+An emoji itself, pasted say, will do as well."
+  (require 'emoji)
+  (emoji--init)
+  (let* ((names emoji--all-bases)
+         (annotate (lambda (candidates)
+                     (mapcar (lambda (name) (list name (concat (gethash name names) "\t") ""))
+                             candidates)))
+         (answer (completing-read
+                  prompt
+                  (lambda (string predicate action)
+                    (if (eq action 'metadata)
+                        `(metadata (affixation-function . ,annotate))
+                      (complete-with-action action names string predicate)))
+                  nil
+                  ;; No part of a name, which would be sent as it is.
+                  (lambda (input)
+                    (or (gethash input names) (string-match-p "[[:nonascii:]]" input)))
+                  nil 'nnmatrix-reaction-history)))
+    (gethash answer names answer)))
+
+(defun nnmatrix-post--read-reaction ()
+  "Ask for a reaction: a key for one of `nnmatrix-quick-reactions', or any emoji."
+  (let* ((quick (seq-map-indexed (lambda (reaction index) (list (+ ?1 index) reaction))
+                                 (seq-take nnmatrix-quick-reactions 9)))
+         (choice (read-multiple-choice "React with" (append quick '((?0 "other"))))))
+    (if (eq ?0 (car choice))
+        (nnmatrix-post--read-emoji "React with: ")
+      (cadr choice))))
+
 (defun nnmatrix-summary-react (reaction)
-  "React with REACTION, an emoji, to the message at point."
+  "React with REACTION, an emoji, to the message at point.
+The keys 1 to 9 choose one of `nnmatrix-quick-reactions', and 0 asks for
+any other by name."
   (interactive (progn (nnmatrix-post--require-sending)
-                      (list (completing-read "React with: " '("👍" "❤️" "😂" "🎉" "😮" "😢" "👀" "✅")))))
+                      (list (nnmatrix-post--read-reaction))))
   (nnmatrix-post--require-sending)
   (when (string-blank-p reaction)
     (user-error "Nnmatrix: With what?"))

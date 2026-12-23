@@ -60,7 +60,7 @@ Off until you set ~nnmatrix-sending~, as it is easy to take a followup for priva
 - A *new message*: ~a~ in a group, or ~M-x nnmatrix-compose~, asks for the room. The draft's ~X-Matrix-Room~ header says where it goes.
 - The text is *Org*, sent as HTML, with the source as plain text. ~@Name~ mentions a member, and completes.
 - *Attachments* are sent as messages of their own.
-- ~M-x nnmatrix-summary-react~, ~-edit~, ~-redact~; ~C~ (cancel) redacts as well.
+- ~M-x nnmatrix-summary-react~, ~-edit~, ~-redact~; ~C~ (cancel) redacts as well. A reaction is one key, ~1~ to ~9~ for those of ~nnmatrix-quick-reactions~, or ~0~ for any other emoji, by name.
 
 A draft that fails to be sent stays, and sending it again cannot say it twice. ~Gcc~, moving and copying articles cannot post.
 

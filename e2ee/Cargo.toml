@@ -1,6 +1,6 @@
 [package]
 name = "nnmatrix-e2ee"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.96"
 description = "Transparent end-to-end encryption proxy for nnmatrix, built on matrix-sdk-crypto"

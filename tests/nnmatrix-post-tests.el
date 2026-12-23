@@ -153,6 +153,53 @@
     (nnmatrix-post-tests--send "Hello")
     (should (string-prefix-p "rooms/%21w%3Ax/send/" (caar nnmatrix-test-requests)))))
 
+;; The keys are typed, at `read-key': in batch mode the minibuffer would read
+;; standard input.
+(defun nnmatrix-post-tests--react (keys)
+  "React to a message, typing KEYS; return the reaction sent."
+  (let ((sent nil))
+    (nnmatrix-test-with-gnus store
+      (nnmatrix-post-tests--fill store)
+      (setq nnmatrix-test-answers (list (cons "/send/" (lambda (&rest _) '((event_id . "$new"))))))
+      (nnmatrix-test-enter "matrix" t)
+      (set-buffer gnus-summary-buffer)
+      (gnus-summary-goto-subject 1000007)
+      (let ((nnmatrix-sending t)
+            (read-char-choice-use-read-key t)
+            (unread-command-events (listify-key-sequence keys)))
+        (call-interactively #'nnmatrix-summary-react))
+      (should (string-prefix-p "rooms/%21f%3Ax/send/m.reaction/" (caar nnmatrix-test-requests)))
+      (setq sent (alist-get 'm.relates_to (plist-get (cdar nnmatrix-test-requests) :data))))
+    (should (equal "$7" (alist-get 'event_id sent)))
+    (alist-get 'key sent)))
+
+(ert-deftest nnmatrix-post-react ()
+  (should (= 9 (length (default-value 'nnmatrix-quick-reactions))))
+  (should (equal "👍" (nnmatrix-post-tests--react "1")))
+  (should (equal "🙏" (nnmatrix-post-tests--react "9")))
+  (let ((nnmatrix-quick-reactions '("a" "b")))
+    ;; A key with nothing under it asks again.
+    (should (equal "b" (nnmatrix-post-tests--react "32")))))
+
+(ert-deftest nnmatrix-post-react-with-any-emoji ()
+  (let ((asked nil) (answer "rocket"))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table _predicate require-match &rest _)
+                 (setq asked t)
+                 (should (test-completion "rocket" table))
+                 (should (equal "🚀\t" (cadar (funcall (completion-metadata-get
+                                                        (completion-metadata "" table nil)
+                                                        'affixation-function)
+                                                       '("rocket")))))
+                 (should (funcall require-match answer))
+                 (should-not (funcall require-match "rocke"))
+                 answer)))
+      (should (equal "🚀" (nnmatrix-post-tests--react "0")))
+      (should asked)
+      ;; One pasted, of a skin tone that has no name here.
+      (setq answer "👍🏽")
+      (should (equal "👍🏽" (nnmatrix-post-tests--react "0"))))))
+
 (ert-deftest nnmatrix-post-edit-and-cancel ()
   (nnmatrix-post-tests--with-draft store 1000006 (let ((nnmatrix-sending t)) (nnmatrix-summary-edit))
     (message-goto-body)
