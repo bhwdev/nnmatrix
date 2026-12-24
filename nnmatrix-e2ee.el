@@ -528,9 +528,9 @@ version: older ones refuse to start there."
           (dolist (directory old)
             (delete-directory directory t))
           (nnmatrix-e2ee--log-note "deleted the binaries of nnmatrix-e2ee %s"
-                                  (mapconcat #'file-name-nondirectory old ", ")))
+                                   (mapconcat #'file-name-nondirectory old ", ")))
       (error (nnmatrix-e2ee--log-note "could not delete older binaries: %s"
-                                     (error-message-string err))))))
+                                      (error-message-string err))))))
 
 ;;;; Configuration
 
@@ -597,8 +597,8 @@ the log."
 (defun nnmatrix-e2ee--log-note (format-string &rest args)
   "Note in the log buffer what this package did: FORMAT-STRING with ARGS."
   (nnmatrix-e2ee--log-insert (format "[nnmatrix-e2ee.el %s] %s\n"
-                                    (format-time-string "%F %T")
-                                    (apply #'format format-string args))))
+                                     (format-time-string "%F %T")
+                                     (apply #'format format-string args))))
 
 (defun nnmatrix-e2ee--log-tail (&optional lines)
   "Return the last LINES (default 10) lines of the log buffer."
@@ -637,8 +637,8 @@ starts once it has answered."
           nnmatrix-e2ee--adopted nil)
     (nnmatrix-e2ee--cancel-watchdog)
     (nnmatrix-e2ee--log-note "started %s (pid %d)"
-                            (mapconcat #'shell-quote-argument command " ")
-                            (process-id process))
+                             (mapconcat #'shell-quote-argument command " ")
+                             (process-id process))
     process))
 
 (defun nnmatrix-e2ee--sentinel (process event)
@@ -1245,7 +1245,7 @@ keep syncing meanwhile."
    (apply #'make-comint-in-buffer "nnmatrix-e2ee-verify" "*nnmatrix-e2ee verify*"
           (nnmatrix-e2ee--program) nil
           (nnmatrix-e2ee--ctl-args `("verify" ,@(and device (list "--device" device))
-                                    ,@(nnmatrix-e2ee--user-id-args user-id))))))
+                                     ,@(nnmatrix-e2ee--user-id-args user-id))))))
 
 ;; Customize can set the mode variable before this file is loaded (as
 ;; `nnmatrix-e2ee-install' offers); then nothing has turned the mode on.

@@ -1,0 +1,160 @@
+#!/bin/sh
+# Release nnmatrix and its proxy, which share one version.  Usage:
+#   scripts/release [-n] X.Y.Z [TAG-MESSAGE]
+# Set the version everywhere, run the checks, commit, tag, push the tag
+# alone, wait for the release workflow to publish, and only then push
+# master: the elisp there must name a binary that can be downloaded.
+# -n: stop after the checks, and put the files back.
+# If it fails once the tag is made, run it again: it goes on from there.
+set -eu
+cd "$(dirname "$0")/.."
+
+die() { echo "release: $*" >&2; exit 1; }
+say() { echo "==> $*"; }
+
+dry_run=
+if [ "${1:-}" = -n ]; then dry_run=1; shift; fi
+version=${1:-}
+printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' \
+  || die "usage: scripts/release [-n] X.Y.Z [TAG-MESSAGE]"
+tag=v$version
+message=${2:-nnmatrix $version}
+files="nnmatrix.el nnmatrix-e2ee.el e2ee/Cargo.toml e2ee/Cargo.lock"
+
+# As .github/workflows/release.yml reads them, plus the lock file.
+versions() {
+  sed -n 's/^;; Version: \(.*\)$/\1/p' nnmatrix.el
+  sed -n 's/^(defconst nnmatrix-e2ee-binary-version "\(.*\)"$/\1/p' nnmatrix-e2ee.el
+  sed -n 's/^version = "\(.*\)"$/\1/p' e2ee/Cargo.toml | head -n 1
+  sed -n '/^name = "nnmatrix-e2ee"$/{n;s/^version = "\(.*\)"$/\1/p;}' e2ee/Cargo.lock
+}
+versions_agree() {
+  [ "$(versions)" = "$(printf '%s\n' "$version" "$version" "$version" "$version")" ]
+}
+# shellcheck disable=SC2086
+hashes() { git hash-object $files; }
+
+### Before anything changes
+
+[ "$(git symbolic-ref --short -q HEAD)" = master ] || die "not on master"
+# Unsaved edits in Emacs, which would otherwise miss the release.
+for f in $files; do
+  lock=$(dirname "$f")/.#$(basename "$f")
+  [ ! -L "$lock" ] || die "$f has unsaved edits in Emacs"
+done
+[ -z "$(git status --porcelain)" ] || { git status --short; die "the tree is not clean"; }
+git fetch -q origin master
+git merge-base --is-ancestor origin/master HEAD || die "master is behind origin/master, or diverged"
+[ -n "$dry_run" ] || gh auth status >/dev/null 2>&1 || die "gh is not logged in"
+remote_tag=$(git ls-remote origin "refs/tags/$tag" | cut -f 1)
+local_tag=$(git rev-parse -q --verify "refs/tags/$tag" || true)
+
+if [ -n "$local_tag" ]; then
+  # An earlier run got this far.
+  [ -z "$dry_run" ] || die "$tag exists already"
+  [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] \
+    || die "$tag exists already, on another commit"
+  versions_agree || die "$tag exists already, but the versions in the files are not $version"
+  [ -z "$remote_tag" ] || [ "$remote_tag" = "$local_tag" ] || die "origin has another $tag"
+  say "$tag exists here; going on from there"
+else
+  [ -z "$remote_tag" ] || die "origin has $tag already"
+  old=$(sed -n 's/^version = "\(.*\)"$/\1/p' e2ee/Cargo.toml | head -n 1)
+  [ "$(printf '%s\n' "$old" "$version" | sort -V | tail -n 1)" = "$version" ] \
+    || die "$version is older than the current $old"
+
+  ### Set the version
+
+  say "$old -> $version"
+  logs=$(mktemp -d)
+  pids= bumped=
+  cleanup() {
+    status=$?
+    # shellcheck disable=SC2086
+    [ -z "$pids" ] || kill $pids 2>/dev/null || true
+    if [ -n "$bumped" ]; then
+      if [ "$(hashes)" = "$bumped" ]; then
+        # shellcheck disable=SC2086
+        git checkout -q HEAD -- $files
+        echo "release: put the version files back" >&2
+      else
+        echo "release: the version files changed meanwhile; left as they are" >&2
+      fi
+    fi
+    if [ "$status" = 0 ]; then rm -rf "${logs:?}"; else echo "release: logs in $logs" >&2; fi
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM
+  sed -i "s/^;; Version: .*\$/;; Version: $version/" nnmatrix.el
+  sed -i "s/^(defconst nnmatrix-e2ee-binary-version \".*\"\$/(defconst nnmatrix-e2ee-binary-version \"$version\"/" \
+    nnmatrix-e2ee.el
+  sed -i "0,/^version = \".*\"\$/s//version = \"$version\"/" e2ee/Cargo.toml
+  sed -i "/^name = \"nnmatrix-e2ee\"\$/{n;s/^version = \".*\"\$/version = \"$version\"/;}" e2ee/Cargo.lock
+  bumped=$(hashes)
+  versions_agree || die "could not set the version everywhere: $(versions | tr '\n' ' ')"
+
+  ### Check
+
+  say "building the proxy"
+  (cd e2ee && ../scripts/cargo build --locked) >"$logs/build" 2>&1 \
+    || { tail -n 30 "$logs/build"; die "the build failed"; }
+  say "checking: compile, test, cargo-check"
+  scripts/compile >"$logs/compile" 2>&1 & compile=$!
+  NNMATRIX_E2EE_TEST_PROGRAM=$PWD/e2ee/target/debug/nnmatrix-e2ee \
+    scripts/test >"$logs/test" 2>&1 & test=$!
+  scripts/cargo-check >"$logs/cargo-check" 2>&1 & cargo=$!
+  pids="$compile $test $cargo"
+  failed=
+  wait "$compile" || failed="$failed compile"
+  wait "$test" || failed="$failed test"
+  wait "$cargo" || failed="$failed cargo-check"
+  pids=
+  for f in $failed; do echo "--- $f"; tail -n 30 "$logs/$f"; done
+  [ -z "$failed" ] || die "failed:$failed"
+  [ "$(hashes)" = "$bumped" ] || die "the version files changed during the checks"
+  if [ -n "$dry_run" ]; then say "the checks pass; nothing was committed"; exit 0; fi
+
+  ### Commit and tag
+
+  # Nothing to commit if the version was set by hand.
+  if ! git diff --quiet; then
+    # shellcheck disable=SC2086
+    git commit -q -m "Release $version" -- $files
+  fi
+  bumped=
+  git tag -a "$tag" -m "$message"
+fi
+
+### Publish
+
+git --no-pager log --oneline --decorate origin/master..HEAD
+if [ -z "$remote_tag" ]; then
+  printf 'Push %s and publish the release? [y/N] ' "$tag"
+  read -r answer || answer=
+  case $answer in
+    y | Y | yes) ;;
+    *) die "not pushed; run this again to go on, or undo with: git tag -d $tag (and git reset, for the commit)" ;;
+  esac
+  git push origin "refs/tags/$tag"
+fi
+
+if ! gh release view "$tag" >/dev/null 2>&1; then
+  say "waiting for the release workflow"
+  run= tries=0
+  while [ -z "$run" ]; do
+    run=$(gh run list --workflow release.yml --branch "$tag" --commit "$(git rev-parse HEAD)" \
+            --limit 1 --json databaseId --jq '.[].databaseId') || run=
+    [ -n "$run" ] && break
+    tries=$((tries + 1))
+    [ "$tries" -lt 24 ] || die "no run of the release workflow for $tag; master is not pushed"
+    sleep 5
+  done
+  gh run watch "$run" --exit-status --interval 30 >/dev/null \
+    || die "run $run failed (gh run view $run --log-failed); master is not pushed.
+If it was a passing fault: gh run rerun $run --failed, then run this again."
+  gh release view "$tag" >/dev/null || die "run $run passed, but there is no release $tag"
+fi
+
+say "released; pushing master"
+git push origin master
+gh release view "$tag" --json url --jq .url

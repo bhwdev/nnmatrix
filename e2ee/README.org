@@ -404,18 +404,26 @@ errors and runs the ERT tests on Emacs 29.4, 30.2 and 31.1.
 
 nnmatrix and its proxy share one version.
 
-1. In one commit, set the same version in =nnmatrix.el='s ~;; Version:~
-   header, in =nnmatrix-e2ee.el='s ~nnmatrix-e2ee-binary-version~ and in
-   =e2ee/Cargo.toml= (then ~cargo build~ to update =Cargo.lock=).
-2. Tag that commit ~vX.Y.Z~ and push the tag alone
-   (~git push origin vX.Y.Z~).  The release workflow
-   (=.github/workflows/release.yml=) checks that the three versions and the
-   tag agree, runs the tests, builds the binaries, writes =SHA256SUMS=,
-   attests the binaries' provenance and publishes the GitHub release.  Run
-   the workflow by hand with ~dry_run~ to build the binaries as workflow
-   artifacts, without a release.
-3. Once the release is published, push master.  Do not rewrite the tagged
+#+begin_src sh
+scripts/release -n X.Y.Z                  # set the version, run the checks, undo
+scripts/release X.Y.Z ["TAG MESSAGE"]     # release
+#+end_src
+
+It needs a clean master and a logged-in ~gh~, and:
+
+1. In one commit, sets the version in =nnmatrix.el='s ~;; Version:~ header,
+   in =nnmatrix-e2ee.el='s ~nnmatrix-e2ee-binary-version~, in
+   =e2ee/Cargo.toml= and in =Cargo.lock=, after running the checks on it.
+2. Tags that commit ~vX.Y.Z~ and, once you confirm, pushes the tag alone.
+   The release workflow (=.github/workflows/release.yml=) checks that the
+   three versions and the tag agree, runs the tests, builds the binaries,
+   writes =SHA256SUMS=, attests the binaries' provenance and publishes the
+   GitHub release.  Run the workflow by hand with ~dry_run~ to build the
+   binaries as workflow artifacts, without a release.
+3. Once the release is published, pushes master.  Do not rewrite the tagged
    commit afterwards: the tag has to stay on master.
+
+If it fails after tagging, run it again: it goes on from there.
 
 Whoever installs nnmatrix from Git follows master, so the elisp there must
 always work with the binary its ~nnmatrix-e2ee-binary-version~ names, and
