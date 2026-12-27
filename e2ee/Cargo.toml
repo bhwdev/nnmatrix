@@ -50,6 +50,10 @@ libc = "0.2"
 socket2 = "0.6"
 tempfile = "3"
 
+# Backtraces keep file and line; full debug info made target/ several GiB.
+[profile.dev]
+debug = "line-tables-only"
+
 # Release binaries (CI): `cargo build --profile dist`.
 [profile.dist]
 inherits = "release"
